@@ -2736,6 +2736,48 @@ pipeline_stage_init_nir(struct v3dv_pipeline_stage *p_stage,
    return VK_SUCCESS;
 }
 
+/* Driver locations are assigned before the compiler drops the inputs that the
+ * vertex shader doesn't need, which can leave gaps in them. The hardware only
+ * sees the attributes that are left, and the workarounds for GFXH-930 and
+ * GFXH-1602 as well as the default attribute values depend on their position,
+ * so renumber them. Unused inputs don't take any space in the VPM, so this
+ * doesn't change the code of the render shader. The binning shader has to be
+ * compiled with the new locations.
+ */
+static void
+compact_vertex_input_locations(struct v3d_vs_prog_data *prog_data,
+                               nir_shader *nir_bin)
+{
+   uint8_t new_loc[ARRAY_SIZE(prog_data->vattr_sizes)];
+   uint32_t count = 0;
+
+   for (uint32_t i = 0; i < ARRAY_SIZE(prog_data->vattr_sizes); i++) {
+      if (prog_data->vattr_sizes[i] > 0)
+         new_loc[i] = count++;
+   }
+
+   /* Inputs that are not used go last, they are dead in the binning shader too */
+   for (uint32_t i = 0; i < ARRAY_SIZE(prog_data->vattr_sizes); i++) {
+      if (prog_data->vattr_sizes[i] == 0)
+         new_loc[i] = count++;
+   }
+
+   uint8_t sizes[ARRAY_SIZE(prog_data->vattr_sizes)];
+   memcpy(sizes, prog_data->vattr_sizes, sizeof(sizes));
+   for (uint32_t i = 0; i < ARRAY_SIZE(sizes); i++)
+      prog_data->vattr_sizes[new_loc[i]] = sizes[i];
+
+   for (uint32_t i = 0; i < ARRAY_SIZE(prog_data->driver_location_map); i++) {
+      if (prog_data->driver_location_map[i] != -1) {
+         prog_data->driver_location_map[i] =
+            new_loc[prog_data->driver_location_map[i]];
+      }
+   }
+
+   nir_foreach_shader_in_variable(var, nir_bin)
+      var->data.driver_location = new_loc[var->data.driver_location];
+}
+
 static VkResult
 pipeline_compile_vertex_shader(struct v3dv_pipeline *pipeline,
                                const VkAllocationCallbacks *pAllocator,
@@ -2760,6 +2802,10 @@ pipeline_compile_vertex_shader(struct v3dv_pipeline *pipeline,
                                       pAllocator, &vk_result);
    if (vk_result != VK_SUCCESS)
       return vk_result;
+
+   compact_vertex_input_locations(
+      pipeline->shared_data->variants[BROADCOM_SHADER_VERTEX]->prog_data.vs,
+      p_stage_vs_bin->nir);
 
    pipeline_populate_v3d_vs_key(&key, pCreateInfo, p_stage_vs_bin);
    pipeline->shared_data->variants[BROADCOM_SHADER_VERTEX_BIN] =
