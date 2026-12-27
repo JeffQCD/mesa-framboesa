@@ -2214,9 +2214,16 @@ v3dX(cmd_buffer_emit_configuration_bits)(struct v3dv_cmd_buffer *cmd_buffer)
       const bool fs_allows_ez_updates =
          !fs_variant || !fs_variant->prog_data.fs->disable_ez;
 
+      /* The same applies to fragments that may fail the stencil test. */
+      const bool stencil_allows_ez_updates =
+         !config.stencil_enable ||
+         (dyn->ds.stencil.front.op.compare == VK_COMPARE_OP_ALWAYS &&
+          dyn->ds.stencil.back.op.compare == VK_COMPARE_OP_ALWAYS);
+
       config.early_z_enable = enable_ez;
       config.early_z_updates_enable = config.early_z_enable &&
-         cmd_buffer->state.z_updates_enable && fs_allows_ez_updates;
+         cmd_buffer->state.z_updates_enable && fs_allows_ez_updates &&
+         stencil_allows_ez_updates;
 #endif
 
       if (!dyn->rs.rasterizer_discard_enable) {

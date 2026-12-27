@@ -3590,10 +3590,11 @@ compute_vpm_config(struct v3dv_pipeline *pipeline)
 }
 
 static bool
-stencil_op_is_no_op(struct vk_stencil_test_face_state *stencil)
+stencil_op_allows_ez_test(struct vk_stencil_test_face_state *stencil)
 {
    return stencil->op.depth_fail == VK_STENCIL_OP_KEEP &&
-          stencil->op.compare == VK_COMPARE_OP_ALWAYS;
+          (stencil->op.compare == VK_COMPARE_OP_ALWAYS ||
+           stencil->op.fail == VK_STENCIL_OP_KEEP);
 }
 
 /* Returns the EZ direction that is compatible with a depth compare op.
@@ -3634,15 +3635,16 @@ v3dv_compute_ez_state(struct vk_dynamic_graphics_state *dyn,
 
    *ez_state = v3dv_compare_op_ez_direction(dyn->ds.depth.compare_op);
 
-   /* If stencil is enabled and is not a no-op, we need to disable EZ. Without
-    * a stencil attachment the stencil test is disabled in CFG_BITS, so the
-    * stencil ops don't matter.
+   /* Fragments rejected by EZ skip the stencil test, so we need to disable EZ
+    * if a fragment that fails the depth test can update the stencil buffer.
+    * Without a stencil attachment the stencil test is disabled in CFG_BITS, so
+    * the stencil ops don't matter.
     */
    const bool has_stencil =
       pipeline->rendering_info.stencil_attachment_format != VK_FORMAT_UNDEFINED;
    if (dyn->ds.stencil.test_enable && has_stencil &&
-       (!stencil_op_is_no_op(&dyn->ds.stencil.front) ||
-        !stencil_op_is_no_op(&dyn->ds.stencil.back))) {
+       (!stencil_op_allows_ez_test(&dyn->ds.stencil.front) ||
+        !stencil_op_allows_ez_test(&dyn->ds.stencil.back))) {
       *ez_state = V3D_EZ_DISABLED;
    }
 
