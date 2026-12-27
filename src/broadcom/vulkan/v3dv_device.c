@@ -3359,10 +3359,19 @@ v3dv_setup_dynamic_framebuffer(struct v3dv_cmd_buffer *cmd_buffer,
 
    /* Dynamic rendering doesn't provide the size of the underlying framebuffer
     * so we estimate its size from the render area. This means it is possible
-    * the underlying attachments are larger and thus we cannot assume we have
-    * edge padding.
+    * the underlying attachments are larger, in which case edge tiles include
+    * valid pixels outside the render area and we cannot assume we have edge
+    * padding.
     */
-   fb->has_edge_padding = false;
+   fb->has_edge_padding = a > 0;
+   for (uint32_t i = 0; i < a; i++) {
+      const struct v3dv_image_view *view = fb->attachments[i];
+      if (view->vk.extent.width != fb->width ||
+          view->vk.extent.height != fb->height) {
+         fb->has_edge_padding = false;
+         break;
+      }
+   }
 }
 
 void
