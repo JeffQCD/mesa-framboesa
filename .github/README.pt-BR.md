@@ -1,0 +1,102 @@
+# Mesa Framboesa
+
+*[English](README.md)*
+
+Um driver Vulkan para o **Raspberry Pi 4**: o do próprio [Mesa](https://www.mesa3d.org/) (V3DV), com correções e
+otimizações para a GPU dele, a VideoCore VI (V3D 4.2). Acompanha o Mesa original, e nenhuma mudança detecta ou
+favorece um programa específico.
+
+> [!IMPORTANT]
+> Em desenvolvimento, sobre uma versão de desenvolvimento do Mesa (27.0-devel). Ainda não há pacote para baixar: é
+> preciso compilar. Ele fica em uma pasta própria e nunca substitui o driver do sistema.
+
+## O que muda
+
+Nove patches sobre o Mesa original [`c2d46a57663`](https://gitlab.freedesktop.org/mesa/mesa/-/commit/c2d46a57663).
+
+**Mais rápido**
+
+| Patch | O que faz |
+|---|---|
+| [Early-Z com `discard`](https://github.com/JeffQCD/mesa-framboesa/commit/65fc969cfd8) | O que está escondido atrás de outra coisa é rejeitado antes de ser calculado, mesmo quando o shader pode descartar pontos (folhas, grades, cabelo) |
+| [Early-Z com estêncil](https://github.com/JeffQCD/mesa-framboesa/commit/7e1e1445c05) | O mesmo para desenhos que usam o teste de estêncil |
+| [Dynamic rendering](https://github.com/JeffQCD/mesa-framboesa/commit/7cb5eb594cf) | Passes de tela cheia em resoluções como 1080p não carregam mais a imagem antiga à toa. Tão rápido quanto um `VkRenderPass` |
+
+**Corrigido**
+
+| Patch | O que dava errado |
+|---|---|
+| [Áreas parciais de desenho](https://github.com/JeffQCD/mesa-framboesa/commit/e59f40401a2) | Limpar uma parte da tela podia apagar o que estava ao lado |
+| [Recorte em profundidade](https://github.com/JeffQCD/mesa-framboesa/commit/aaeada8b4a0) | Buracos no que é desenhado exatamente no plano mais distante, como o céu de um jogo |
+| [Imagens lineares, conteúdo](https://github.com/JeffQCD/mesa-framboesa/commit/05930204d71) | Um shader podia ler uma versão antiga de uma imagem linear |
+| [Imagens lineares, planos](https://github.com/JeffQCD/mesa-framboesa/commit/3b3ce6fd0b8) | Ler uma imagem linear de vários planos (formatos de vídeo) um plano por vez fechava o programa |
+| [Imagens lineares, memória](https://github.com/JeffQCD/mesa-framboesa/commit/12d19313d37) | Ficar sem memória na hora errada fechava o programa |
+| [Relatório de memória](https://github.com/JeffQCD/mesa-framboesa/commit/dd2f1f29761) | A `VK_EXT_device_memory_report` citava um objeto ao alocar e outro ao liberar |
+
+**O que esperar:** depende do programa. Dois ports nativos que usam dynamic rendering, Sonic Riders e Animal Crossing,
+ficaram claramente mais rápidos; o Burnout Legends no PPSSPP não mudou. Os tempos por quadro serão publicados quando
+forem medidos em jogo, na TV.
+
+O driver continua anunciando Vulkan **1.3**. Esta GPU não atende a tudo do 1.4; o que couber entra como extensão.
+
+**OpenGL não é o objetivo aqui.** Para ele, continue com o driver do sistema.
+
+## Compilar
+
+No Raspberry Pi OS de 64 bits, baseado no Debian 13:
+
+```bash
+sudo apt install git meson ninja-build g++ pkg-config glslang-tools bison flex \
+  python3-mako python3-yaml python3-packaging libdrm-dev libudev-dev libexpat1-dev zlib1g-dev libzstd-dev \
+  libdisplay-info-dev libwayland-dev libwayland-bin libwayland-egl-backend-dev wayland-protocols \
+  libx11-xcb-dev libxcb-dri3-dev libxcb-present-dev libxcb-randr0-dev libxcb-shm0-dev libxcb-sync-dev \
+  libxcb-xfixes0-dev libxcb-keysyms1-dev libxshmfence-dev libxrandr-dev
+git clone --depth 1 -b framboesa/27.0 https://github.com/JeffQCD/mesa-framboesa
+cd mesa-framboesa
+meson setup build --buildtype=release --prefix="$HOME/framboesa" --libdir=lib \
+  -Dvulkan-drivers=broadcom -Dgallium-drivers= -Dplatforms=x11,wayland \
+  -Dopengl=false -Dgles1=disabled -Dgles2=disabled -Degl=disabled -Dglx=disabled -Dgbm=disabled \
+  -Dllvm=disabled -Dvideo-codecs=
+ninja -C build -j3
+meson install -C build
+```
+
+O último passo não usa `sudo`: tudo vai para `~/framboesa`. O Pi esquenta ao compilar; use dissipador ou ventoinha.
+
+Estas opções foram testadas compilando em um PC e rodando no Pi. Compilar no próprio Pi ainda não foi testado.
+
+## Usar
+
+Só o programa aberto deste jeito usa o driver:
+
+```bash
+VK_DRIVER_FILES=$(echo ~/framboesa/share/vulkan/icd.d/broadcom_icd.*.json) ./programa
+```
+
+Para conferir, o `vulkaninfo --summary` (pacote `vulkan-tools`) aberto do mesmo jeito deve mostrar `Mesa 27.0.0-devel`. Sem a variável, volta
+o driver do sistema. Para desinstalar, apague `~/framboesa`.
+
+## Como é testado
+
+- Contra o Mesa sem modificações da mesma base, compilado com as mesmas opções.
+- Com os testes de conformidade da Khronos (Vulkan CTS), um em cada dez: 36.989 certos, nenhuma falha. Isto não é uma
+  certificação oficial.
+- Em um único Raspberry Pi 4.
+
+Se a imagem sair errada ou um programa fechar, teste também com o driver do sistema. Se só este falhar, abra uma
+[issue](https://github.com/JeffQCD/mesa-framboesa/issues) com o programa, a cena e a saída do `dmesg`.
+
+## Branches
+
+- `framboesa/27.0`: a atual. O Mesa original com os patches em cima, um commit para cada.
+- `framboesa/26.3`: Mesa 26.3.3 sem modificações, guardado como reserva.
+
+## Créditos e licença
+
+O Mesa é obra de seus muitos colaboradores, e o driver V3DV, da Igalia e da Raspberry Pi. O código mantém as licenças
+originais, em sua maior parte MIT; veja as [licenças do Mesa](../docs/license.rst) e o [README original](../README.rst).
+
+Os patches foram escritos com ferramentas de IA, o que cada commit declara.
+
+Projeto independente, sem vínculo com o Mesa, a Raspberry Pi, a Broadcom ou a Khronos. Não relate ao Mesa os problemas
+desta versão.
