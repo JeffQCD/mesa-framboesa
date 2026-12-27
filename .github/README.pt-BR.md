@@ -12,7 +12,7 @@ favorece um programa específico.
 
 ## O que muda
 
-Treze patches sobre o Mesa original [`c2d46a57663`](https://gitlab.freedesktop.org/mesa/mesa/-/commit/c2d46a57663).
+Catorze patches sobre o Mesa original [`c2d46a57663`](https://gitlab.freedesktop.org/mesa/mesa/-/commit/c2d46a57663).
 
 **Mais rápido**
 
@@ -22,6 +22,7 @@ Treze patches sobre o Mesa original [`c2d46a57663`](https://gitlab.freedesktop.o
 | [Early-Z com estêncil](https://github.com/JeffQCD/mesa-framboesa/commit/7e1e1445c05) | O mesmo para objetos desenhados com o teste de estêncil, uma máscara usada em sombras, água e outros efeitos |
 | [Dynamic rendering](https://github.com/JeffQCD/mesa-framboesa/commit/7cb5eb594cf) | Em programas que usam esse recurso do Vulkan, a GPU não recarrega mais a imagem antiga à toa em resoluções como 1080p |
 | [Profundidade sem uso](https://github.com/JeffQCD/mesa-framboesa/commit/cff541a82f7) | Muitos programas deixam ligado o buffer de profundidade (o que está na frente do quê) mesmo ao desenhar o que não precisa dele. A GPU não o lê mais da memória nem o grava de volta à toa |
+| [Shaders pesados](https://github.com/JeffQCD/mesa-framboesa/commit/b578d2fe459) | Shaders são os programas que calculam cada ponto da imagem. Alguns, como borrões com muitas amostras, não cabiam na memória interna da GPU e rodavam pela metade da capacidade. Mais deles agora rodam com ela toda |
 
 **Corrigido**
 

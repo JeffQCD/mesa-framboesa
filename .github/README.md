@@ -12,7 +12,7 @@ favours a particular program.
 
 ## What is different
 
-Thirteen patches on top of upstream Mesa [`c2d46a57663`](https://gitlab.freedesktop.org/mesa/mesa/-/commit/c2d46a57663).
+Fourteen patches on top of upstream Mesa [`c2d46a57663`](https://gitlab.freedesktop.org/mesa/mesa/-/commit/c2d46a57663).
 
 **Faster**
 
@@ -22,6 +22,7 @@ Thirteen patches on top of upstream Mesa [`c2d46a57663`](https://gitlab.freedesk
 | [Early-Z with stencil](https://github.com/JeffQCD/mesa-framboesa/commit/7e1e1445c05) | The same for objects drawn with the stencil test, a mask used for shadows, water and other effects |
 | [Dynamic rendering](https://github.com/JeffQCD/mesa-framboesa/commit/7cb5eb594cf) | In programs that use this Vulkan feature, the GPU no longer reloads the old picture for nothing at resolutions such as 1080p |
 | [Unused depth buffer](https://github.com/JeffQCD/mesa-framboesa/commit/cff541a82f7) | Many programs keep the depth buffer (what is in front of what) attached even when drawing things that don't need it. The GPU no longer reads it from memory and writes it back for nothing |
+| [Heavy shaders](https://github.com/JeffQCD/mesa-framboesa/commit/b578d2fe459) | Shaders are the programs that work out each point of the picture. Some, such as blurs with many samples, did not fit in the GPU's internal memory and ran at half capacity. More of them now run at full capacity |
 
 **Fixed**
 
