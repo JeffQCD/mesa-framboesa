@@ -2650,6 +2650,7 @@ v3dv_AllocateMemory(VkDevice _device,
    const struct wsi_memory_allocate_info *wsi_info = NULL;
    const VkImportMemoryFdInfoKHR *fd_info = NULL;
    const VkMemoryAllocateFlagsInfo *flags_info = NULL;
+   const VkMemoryDedicatedAllocateInfo *dedicated_info = NULL;
    vk_foreach_struct_const(sType, ext, pAllocateInfo->pNext) {
       switch ((unsigned)sType) {
       case VK_STRUCTURE_TYPE_WSI_MEMORY_ALLOCATE_INFO_MESA:
@@ -2662,9 +2663,7 @@ v3dv_AllocateMemory(VkDevice _device,
          flags_info = ext;
          break;
       case VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO:
-         /* We don't have particular optimizations associated with memory
-          * allocations that won't be suballocated to multiple resources.
-          */
+         dedicated_info = ext;
          break;
       case VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO:
          /* The mask of handle types specified here must be supported
@@ -2688,8 +2687,23 @@ v3dv_AllocateMemory(VkDevice _device,
    } else if (fd_info && fd_info->handleType) {
       assert(fd_info->handleType == VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT ||
              fd_info->handleType == VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT);
+
+      /* The size we report for images includes padding for the TFU readahead
+       * that other drivers don't know about, so an image they allocated may
+       * be too small only because of it. Import it anyway: we don't use the
+       * TFU to read from images that don't have the padding.
+       */
+      uint64_t import_size = pAllocateInfo->allocationSize;
+      if (dedicated_info && dedicated_info->image != VK_NULL_HANDLE) {
+         off_t real_size = lseek(fd_info->fd, 0, SEEK_END);
+         lseek(fd_info->fd, 0, SEEK_SET);
+         if (real_size > 0 && (uint64_t) real_size < import_size &&
+             import_size - real_size <= V3D_TFU_READAHEAD_SIZE)
+            import_size = real_size;
+      }
+
       result = device_import_bo(device, pAllocator,
-                                fd_info->fd, pAllocateInfo->allocationSize, &mem->bo,
+                                fd_info->fd, import_size, &mem->bo,
                                 VK_OBJECT_TYPE_DEVICE_MEMORY,
                                 vk_object_to_u64_handle(&mem->vk.base));
       if (result == VK_SUCCESS)

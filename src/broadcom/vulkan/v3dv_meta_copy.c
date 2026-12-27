@@ -1265,6 +1265,19 @@ is_d24s8_stencil_color_copy(const struct v3dv_image *dst, uint8_t dst_plane,
 }
 
 /**
+ * The TFU reads V3D_TFU_READAHEAD_SIZE bytes past the end of its source. Our
+ * own allocations have padding for that, but imported memory may not.
+ */
+static bool
+image_has_tfu_readahead(const struct v3dv_image *image, uint8_t plane)
+{
+   const uint64_t size = image->non_disjoint_size ? image->non_disjoint_size :
+                                                    image->planes[plane].size;
+   return image->planes[plane].mem_offset + size + V3D_TFU_READAHEAD_SIZE <=
+          image->planes[plane].mem->bo->size;
+}
+
+/**
  * Returns true if the implementation supports the requested operation (even if
  * it failed to process it, for example, due to an out-of-memory error).
  */
@@ -1944,7 +1957,10 @@ v3dv_CmdCopyImage2(VkCommandBuffer commandBuffer,
 
    for (uint32_t i = 0; i < info->regionCount; i++) {
       const VkImageCopy2 *region = &info->pRegions[i];
-      if (copy_image_tfu(cmd_buffer, dst, src, region))
+      const uint8_t src_plane =
+         v3dv_plane_from_aspect(region->srcSubresource.aspectMask);
+      if (image_has_tfu_readahead(src, src_plane) &&
+          copy_image_tfu(cmd_buffer, dst, src, region))
          continue;
       if (copy_image_tlb(cmd_buffer, dst, src, region))
          continue;
@@ -2120,6 +2136,9 @@ copy_buffer_image_tfu(struct v3dv_cmd_buffer *cmd_buffer,
 
    const uint8_t plane =
       v3dv_plane_from_aspect(region->imageSubresource.aspectMask);
+
+   if (to_buffer && !image_has_tfu_readahead(image, plane))
+      return false;
 
    const uint32_t mip_level = region->imageSubresource.mipLevel;
    const struct v3d_resource_slice *slice = &image->planes[plane].slices[mip_level];
@@ -3639,6 +3658,9 @@ blit_tfu(struct v3dv_cmd_buffer *cmd_buffer,
     */
    assert(dst->plane_count == 1);
    assert(src->plane_count == 1);
+
+   if (!image_has_tfu_readahead(src, 0))
+      return false;
 
    /* Format must match */
    if (src->vk.format != dst->vk.format)
