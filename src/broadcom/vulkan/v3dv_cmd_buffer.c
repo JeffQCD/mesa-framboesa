@@ -352,6 +352,43 @@ cmd_buffer_can_merge_subpass(struct v3dv_cmd_buffer *cmd_buffer,
    return state->pass->subpasses[subpass_idx].can_merge_with_previous;
 }
 
+/* Computes the size (in tiles) of the supertiles used to render a frame with
+ * the given size (in tiles).
+ */
+void
+v3dv_choose_supertile_size(uint32_t draw_tiles_x,
+                           uint32_t draw_tiles_y,
+                           uint32_t *supertile_width,
+                           uint32_t *supertile_height)
+{
+   /* Size up our supertiles until we get under the limit */
+   *supertile_width = 1;
+   *supertile_height = 1;
+   for (;;) {
+      const uint32_t frame_width_in_supertiles =
+         DIV_ROUND_UP(draw_tiles_x, *supertile_width);
+      const uint32_t frame_height_in_supertiles =
+         DIV_ROUND_UP(draw_tiles_y, *supertile_height);
+      const uint32_t num_supertiles = frame_width_in_supertiles *
+                                      frame_height_in_supertiles;
+
+      /* While the hardware allows up to V3D_MAX_SUPERTILES, it doesn't allow
+       * 1xV3D_MAX_SUPERTILES or V3D_MAX_SUPERTILESx1 frame configurations; in
+       * these cases we need to increase the supertile size.
+       */
+      if (frame_width_in_supertiles < V3D_MAX_SUPERTILES &&
+          frame_height_in_supertiles < V3D_MAX_SUPERTILES &&
+          num_supertiles <= V3D_MAX_SUPERTILES) {
+         break;
+      }
+
+      if (*supertile_width < *supertile_height)
+         (*supertile_width)++;
+      else
+         (*supertile_height)++;
+   }
+}
+
 /**
  * Computes and sets the job frame tiling information required to setup frame
  * binning and rendering.
@@ -418,32 +455,13 @@ job_compute_frame_tiling(struct v3dv_job *job,
    tiling->draw_tiles_x = DIV_ROUND_UP(width, tiling->tile_width);
    tiling->draw_tiles_y = DIV_ROUND_UP(height, tiling->tile_height);
 
-   /* Size up our supertiles until we get under the limit */
-   tiling->supertile_width = 1;
-   tiling->supertile_height = 1;
-   for (;;) {
-      tiling->frame_width_in_supertiles =
-         DIV_ROUND_UP(tiling->draw_tiles_x, tiling->supertile_width);
-      tiling->frame_height_in_supertiles =
-         DIV_ROUND_UP(tiling->draw_tiles_y, tiling->supertile_height);
-      const uint32_t num_supertiles = tiling->frame_width_in_supertiles *
-                                      tiling->frame_height_in_supertiles;
-
-      /* While the hardware allows up to V3D_MAX_SUPERTILES, it doesn't allow
-       * 1xV3D_MAX_SUPERTILES or V3D_MAX_SUPERTILESx1 frame configurations; in
-       * these cases we need to increase the supertile size.
-       */
-      if (tiling->frame_width_in_supertiles < V3D_MAX_SUPERTILES &&
-          tiling->frame_height_in_supertiles < V3D_MAX_SUPERTILES &&
-          num_supertiles <= V3D_MAX_SUPERTILES) {
-         break;
-      }
-
-      if (tiling->supertile_width < tiling->supertile_height)
-         tiling->supertile_width++;
-      else
-         tiling->supertile_height++;
-   }
+   v3dv_choose_supertile_size(tiling->draw_tiles_x, tiling->draw_tiles_y,
+                              &tiling->supertile_width,
+                              &tiling->supertile_height);
+   tiling->frame_width_in_supertiles =
+      DIV_ROUND_UP(tiling->draw_tiles_x, tiling->supertile_width);
+   tiling->frame_height_in_supertiles =
+      DIV_ROUND_UP(tiling->draw_tiles_y, tiling->supertile_height);
 
    return tiling;
 }

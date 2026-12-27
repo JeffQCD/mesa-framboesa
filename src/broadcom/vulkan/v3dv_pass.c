@@ -678,6 +678,20 @@ v3dv_subpass_area_is_tile_aligned(struct v3dv_device *device,
 
    const VkExtent2D granularity = subpass->tile_size[subpass->msaa];
 
+   /* We don't emit individual tiles but supertiles, so if the area starts in
+    * the middle of one we also write tiles that are outside the area. This is
+    * not a problem at the other end because the frame ends with the area.
+    */
+   uint32_t supertile_width, supertile_height;
+   v3dv_choose_supertile_size(
+      DIV_ROUND_UP(area->offset.x + area->extent.width, granularity.width),
+      DIV_ROUND_UP(area->offset.y + area->extent.height, granularity.height),
+      &supertile_width, &supertile_height);
+   if (area->offset.x % (granularity.width * supertile_width) != 0 ||
+       area->offset.y % (granularity.height * supertile_height) != 0) {
+      return false;
+   }
+
    return area->offset.x % granularity.width == 0 &&
           area->offset.y % granularity.height == 0 &&
          (area->extent.width % granularity.width == 0 ||
