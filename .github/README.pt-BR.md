@@ -12,7 +12,7 @@ favorece um programa específico.
 
 ## O que muda
 
-Onze patches sobre o Mesa original [`c2d46a57663`](https://gitlab.freedesktop.org/mesa/mesa/-/commit/c2d46a57663).
+Doze patches sobre o Mesa original [`c2d46a57663`](https://gitlab.freedesktop.org/mesa/mesa/-/commit/c2d46a57663).
 
 **Mais rápido**
 
@@ -30,6 +30,7 @@ Onze patches sobre o Mesa original [`c2d46a57663`](https://gitlab.freedesktop.or
 | [Áreas parciais de desenho](https://github.com/JeffQCD/mesa-framboesa/commit/e59f40401a2) | Limpar uma parte da tela podia apagar o que estava ao lado |
 | [Saída direta para a tela](https://github.com/JeffQCD/mesa-framboesa/commit/72d98e4b5ab) | Programas que desenham direto na tela, sem área de trabalho, podiam ter os buffers de 1080p recusados. Surgiu em versões recentes do Mesa |
 | [Recorte em profundidade](https://github.com/JeffQCD/mesa-framboesa/commit/aaeada8b4a0) | Buracos no que é desenhado exatamente no plano mais distante, como o céu de um jogo |
+| [Recorte no geometry shader](https://github.com/JeffQCD/mesa-framboesa/commit/9d3d06fa55c) | Em programas que cortam objetos por um plano (`gl_ClipDistance`) no geometry shader, uma etapa que cria ou muda formas na GPU, o corte era ignorado |
 | [Imagens lineares, conteúdo](https://github.com/JeffQCD/mesa-framboesa/commit/05930204d71) | O programa podia ver uma versão antiga de uma imagem que tinha acabado de mudar (imagens no formato linear) |
 | [Imagens lineares, planos](https://github.com/JeffQCD/mesa-framboesa/commit/3b3ce6fd0b8) | Alguns formatos de vídeo podiam fechar o programa (imagens no formato linear com vários planos) |
 | [Imagens lineares, memória](https://github.com/JeffQCD/mesa-framboesa/commit/12d19313d37) | Ficar sem memória na hora errada fechava o programa |
