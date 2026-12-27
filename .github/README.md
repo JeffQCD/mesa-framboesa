@@ -18,9 +18,9 @@ Nine patches on top of upstream Mesa [`c2d46a57663`](https://gitlab.freedesktop.
 
 | Patch | What it does |
 |---|---|
-| [Early-Z with `discard`](https://github.com/JeffQCD/mesa-framboesa/commit/65fc969cfd8) | What lies hidden behind something else is rejected before it is shaded, even when the shader can discard pixels (leaves, fences, hair) |
-| [Early-Z with stencil](https://github.com/JeffQCD/mesa-framboesa/commit/7e1e1445c05) | The same for draws that use the stencil test |
-| [Dynamic rendering](https://github.com/JeffQCD/mesa-framboesa/commit/7cb5eb594cf) | Full-screen passes at resolutions such as 1080p no longer load the old picture for nothing. As fast as a `VkRenderPass` |
+| [Early-Z with `discard`](https://github.com/JeffQCD/mesa-framboesa/commit/65fc969cfd8) | The GPU skips what is hidden behind something else, even in objects with cut-out textures (leaves, fences, hair) |
+| [Early-Z with stencil](https://github.com/JeffQCD/mesa-framboesa/commit/7e1e1445c05) | The same for objects drawn with the stencil test, a mask used for shadows, water and other effects |
+| [Dynamic rendering](https://github.com/JeffQCD/mesa-framboesa/commit/7cb5eb594cf) | In programs that use this Vulkan feature, the GPU no longer reloads the old picture for nothing at resolutions such as 1080p |
 
 **Fixed**
 
@@ -28,14 +28,19 @@ Nine patches on top of upstream Mesa [`c2d46a57663`](https://gitlab.freedesktop.
 |---|---|
 | [Partial render areas](https://github.com/JeffQCD/mesa-framboesa/commit/e59f40401a2) | Clearing part of the screen could erase what was next to it |
 | [Depth clipping](https://github.com/JeffQCD/mesa-framboesa/commit/aaeada8b4a0) | Holes in what is drawn exactly at the far plane, such as a game's sky |
-| [Linear images, contents](https://github.com/JeffQCD/mesa-framboesa/commit/05930204d71) | A shader could read an old version of a linear image |
-| [Linear images, planes](https://github.com/JeffQCD/mesa-framboesa/commit/3b3ce6fd0b8) | Reading a multi-plane linear image (video formats) one plane at a time crashed the program |
+| [Linear images, contents](https://github.com/JeffQCD/mesa-framboesa/commit/05930204d71) | A program could see an old version of a picture it had just changed (images in linear layout) |
+| [Linear images, planes](https://github.com/JeffQCD/mesa-framboesa/commit/3b3ce6fd0b8) | Some video formats could crash the program (images in linear layout with several planes) |
 | [Linear images, memory](https://github.com/JeffQCD/mesa-framboesa/commit/12d19313d37) | Running out of memory at the wrong moment crashed the program |
-| [Memory reports](https://github.com/JeffQCD/mesa-framboesa/commit/dd2f1f29761) | `VK_EXT_device_memory_report` named one object on allocation and another on release |
+| [Memory reports](https://github.com/JeffQCD/mesa-framboesa/commit/dd2f1f29761) | Tools that track memory use got mismatched reports (`VK_EXT_device_memory_report`) |
 
-**What to expect:** it depends on the program. Two native ports that use dynamic rendering, Sonic Riders and Animal
-Crossing, got clearly faster; Burnout Legends in PPSSPP did not change. Frame times will be published once measured in
-play, on the TV.
+**What to expect:** it depends on how each program draws.
+
+- Most likely to gain: 3D games and emulators that use Vulkan, above all those with many objects hidden behind others, or
+  those that use dynamic rendering (a newer way for a program to tell the GPU where to draw).
+- Little or no change: programs held back by the processor rather than the GPU, and those that already work around these
+  problems on their own.
+
+In our tests, some 3D games became clearly faster and others stayed the same.
 
 It still announces Vulkan **1.3**. This GPU cannot meet all of 1.4; what fits comes in as extensions.
 

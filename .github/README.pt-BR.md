@@ -18,9 +18,9 @@ Nove patches sobre o Mesa original [`c2d46a57663`](https://gitlab.freedesktop.or
 
 | Patch | O que faz |
 |---|---|
-| [Early-Z com `discard`](https://github.com/JeffQCD/mesa-framboesa/commit/65fc969cfd8) | O que está escondido atrás de outra coisa é rejeitado antes de ser calculado, mesmo quando o shader pode descartar pontos (folhas, grades, cabelo) |
-| [Early-Z com estêncil](https://github.com/JeffQCD/mesa-framboesa/commit/7e1e1445c05) | O mesmo para desenhos que usam o teste de estêncil |
-| [Dynamic rendering](https://github.com/JeffQCD/mesa-framboesa/commit/7cb5eb594cf) | Passes de tela cheia em resoluções como 1080p não carregam mais a imagem antiga à toa. Tão rápido quanto um `VkRenderPass` |
+| [Early-Z com `discard`](https://github.com/JeffQCD/mesa-framboesa/commit/65fc969cfd8) | A GPU pula o que está escondido atrás de outra coisa, mesmo em objetos com textura recortada (folhas, grades, cabelo) |
+| [Early-Z com estêncil](https://github.com/JeffQCD/mesa-framboesa/commit/7e1e1445c05) | O mesmo para objetos desenhados com o teste de estêncil, uma máscara usada em sombras, água e outros efeitos |
+| [Dynamic rendering](https://github.com/JeffQCD/mesa-framboesa/commit/7cb5eb594cf) | Em programas que usam esse recurso do Vulkan, a GPU não recarrega mais a imagem antiga à toa em resoluções como 1080p |
 
 **Corrigido**
 
@@ -28,14 +28,19 @@ Nove patches sobre o Mesa original [`c2d46a57663`](https://gitlab.freedesktop.or
 |---|---|
 | [Áreas parciais de desenho](https://github.com/JeffQCD/mesa-framboesa/commit/e59f40401a2) | Limpar uma parte da tela podia apagar o que estava ao lado |
 | [Recorte em profundidade](https://github.com/JeffQCD/mesa-framboesa/commit/aaeada8b4a0) | Buracos no que é desenhado exatamente no plano mais distante, como o céu de um jogo |
-| [Imagens lineares, conteúdo](https://github.com/JeffQCD/mesa-framboesa/commit/05930204d71) | Um shader podia ler uma versão antiga de uma imagem linear |
-| [Imagens lineares, planos](https://github.com/JeffQCD/mesa-framboesa/commit/3b3ce6fd0b8) | Ler uma imagem linear de vários planos (formatos de vídeo) um plano por vez fechava o programa |
+| [Imagens lineares, conteúdo](https://github.com/JeffQCD/mesa-framboesa/commit/05930204d71) | O programa podia ver uma versão antiga de uma imagem que tinha acabado de mudar (imagens no formato linear) |
+| [Imagens lineares, planos](https://github.com/JeffQCD/mesa-framboesa/commit/3b3ce6fd0b8) | Alguns formatos de vídeo podiam fechar o programa (imagens no formato linear com vários planos) |
 | [Imagens lineares, memória](https://github.com/JeffQCD/mesa-framboesa/commit/12d19313d37) | Ficar sem memória na hora errada fechava o programa |
-| [Relatório de memória](https://github.com/JeffQCD/mesa-framboesa/commit/dd2f1f29761) | A `VK_EXT_device_memory_report` citava um objeto ao alocar e outro ao liberar |
+| [Relatório de memória](https://github.com/JeffQCD/mesa-framboesa/commit/dd2f1f29761) | Ferramentas que acompanham o uso de memória recebiam relatórios que não batiam (`VK_EXT_device_memory_report`) |
 
-**O que esperar:** depende do programa. Dois ports nativos que usam dynamic rendering, Sonic Riders e Animal Crossing,
-ficaram claramente mais rápidos; o Burnout Legends no PPSSPP não mudou. Os tempos por quadro serão publicados quando
-forem medidos em jogo, na TV.
+**O que esperar:** depende de como cada programa desenha.
+
+- Mais chance de ganhar: jogos 3D e emuladores que usam Vulkan, principalmente os que têm muitos objetos escondidos atrás
+  de outros, ou os que usam dynamic rendering (um jeito mais novo de o programa dizer à GPU onde desenhar).
+- Pouca ou nenhuma mudança: programas limitados pelo processador, e não pela GPU, e os que já contornam esses problemas
+  por conta própria.
+
+Nos nossos testes, alguns jogos 3D ficaram claramente mais rápidos e outros ficaram iguais.
 
 O driver continua anunciando Vulkan **1.3**. Esta GPU não atende a tudo do 1.4; o que couber entra como extensão.
 
