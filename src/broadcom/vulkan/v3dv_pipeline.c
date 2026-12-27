@@ -2657,13 +2657,15 @@ pipeline_lower_nir(struct v3dv_pipeline *pipeline,
 
 /**
  * The SPIR-V compiler will insert a sized compact array for
- * VARYING_SLOT_CLIP_DIST0 if the vertex shader writes to gl_ClipDistance[],
- * where the size of the array determines the number of active clip planes.
+ * VARYING_SLOT_CLIP_DIST0 if the shader writes to gl_ClipDistance[], where the
+ * size of the array determines the number of active clip planes. Only the
+ * writes from the last stage before rasterization are relevant.
  */
 static uint32_t
 get_ucp_enable_mask(struct v3dv_pipeline_stage *p_stage)
 {
-   assert(p_stage->stage == BROADCOM_SHADER_VERTEX);
+   assert(p_stage->stage == BROADCOM_SHADER_VERTEX ||
+          p_stage->stage == BROADCOM_SHADER_GEOMETRY);
    const nir_shader *shader = p_stage->nir;
    assert(shader);
 
@@ -2815,7 +2817,8 @@ pipeline_compile_fragment_shader(struct v3dv_pipeline *pipeline,
    struct v3d_fs_key key;
    pipeline_populate_v3d_fs_key(&key, state, &pipeline->rendering_info,
                                 p_stage_fs, p_stage_gs != NULL,
-                                get_ucp_enable_mask(p_stage_vs));
+                                get_ucp_enable_mask(p_stage_gs ? p_stage_gs :
+                                                                 p_stage_vs));
 
    if (key.is_points) {
       assert(key.point_coord_upper_left);
