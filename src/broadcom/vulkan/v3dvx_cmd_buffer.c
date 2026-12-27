@@ -225,6 +225,79 @@ v3dv_zs_buffer(bool depth, bool stencil)
    return NONE;
 }
 
+static bool
+check_needs_clear(const struct v3dv_cmd_buffer_state *state,
+                  VkImageAspectFlags aspect,
+                  uint32_t first_subpass_idx,
+                  VkAttachmentLoadOp load_op,
+                  bool do_clear_with_draw);
+
+/* Checks if we can skip the depth/stencil tile loads and stores of the current
+ * job, even if the render pass asks for them, because its draw calls don't
+ * use or modify these values and the attachment already has the right contents
+ * in memory.
+ */
+static void
+check_unused_zs(const struct v3dv_cmd_buffer_state *state,
+                uint32_t layer,
+                bool *skip_load,
+                bool *skip_store)
+{
+   const struct v3dv_job *job = state->job;
+   const struct v3dv_render_pass *pass = state->pass;
+   const struct v3dv_subpass *subpass = &pass->subpasses[state->subpass_idx];
+
+   *skip_load = false;
+   *skip_store = false;
+
+   assert(subpass->ds_attachment != VK_ATTACHMENT_UNUSED);
+
+   /* If we are suspending, the jobs that resume this one also use its RCL and
+    * we don't know anything about their draw calls yet.
+    */
+   if (job->writes_zs || job->suspending)
+      return;
+
+   /* Resolves read the attachment from the tile buffer or need it stored */
+   if (state->attachments[subpass->ds_attachment].has_resolve)
+      return;
+
+   /* If we clear any aspect in the tile buffer we need to store it. Clears
+    * that are emitted as draw calls are tracked in job->writes_zs.
+    */
+   const struct v3dv_render_pass_attachment *att =
+      &pass->attachments[subpass->ds_attachment];
+   const VkImageAspectFlags aspects = vk_format_aspects(att->desc.format);
+   const uint32_t first_subpass = !pass->multiview_enabled ?
+      att->first_subpass : att->views[layer].first_subpass;
+   if (check_needs_clear(state, aspects & VK_IMAGE_ASPECT_DEPTH_BIT,
+                         first_subpass, att->desc.loadOp,
+                         subpass->do_depth_clear_with_draw) ||
+       check_needs_clear(state, aspects & VK_IMAGE_ASPECT_STENCIL_BIT,
+                         first_subpass, att->desc.stencilLoadOp,
+                         subpass->do_stencil_clear_with_draw)) {
+      return;
+   }
+
+   *skip_store = true;
+
+   if (job->uses_zs)
+      return;
+
+   /* Input attachments may read depth/stencil from the tile buffer. The job
+    * may include more than one subpass if we merged them.
+    */
+   for (uint32_t i = job->first_subpass; i <= state->subpass_idx; i++) {
+      const struct v3dv_subpass *s = &pass->subpasses[i];
+      for (uint32_t j = 0; j < MIN2(s->input_count, MAX_INPUT_ATTACHMENTS); j++) {
+         if (s->tlb_input_attachment_location[j] == FRAG_RESULT_DEPTH)
+            return;
+      }
+   }
+
+   *skip_load = true;
+}
+
 static void
 cmd_buffer_render_pass_emit_loads(struct v3dv_cmd_buffer *cmd_buffer,
                                   struct v3dv_cl *cl,
@@ -318,7 +391,10 @@ cmd_buffer_render_pass_emit_loads(struct v3dv_cmd_buffer *cmd_buffer,
                                           ds_last_subpass,
                                           ds_attachment->desc.stencilStoreOp);
 
-      if (needs_depth_load || needs_stencil_load) {
+      bool skip_load, skip_store;
+      check_unused_zs(state, layer, &skip_load, &skip_store);
+
+      if (!skip_load && (needs_depth_load || needs_stencil_load)) {
          struct v3dv_image_view *iview =
             state->attachments[ds_attachment_idx].image_view;
          /* From the Vulkan spec:
@@ -597,7 +673,10 @@ cmd_buffer_render_pass_emit_stores(struct v3dv_cmd_buffer *cmd_buffer,
          needs_stencil_store = subpass->resolve_stencil;
       }
 
-      if (needs_depth_store || needs_stencil_store) {
+      bool skip_load, skip_store;
+      check_unused_zs(state, layer, &skip_load, &skip_store);
+
+      if (!skip_store && (needs_depth_store || needs_stencil_store)) {
          const uint32_t zs_buffer =
             v3dv_zs_buffer(needs_depth_store, needs_stencil_store);
          cmd_buffer_render_pass_emit_store(cmd_buffer, cl,
@@ -2447,6 +2526,8 @@ v3dX(cmd_buffer_execute_inside_pass)(struct v3dv_cmd_buffer *primary,
                   secondary_job->double_buffer_score.render;
             }
             primary_job->tmu_dirty_rcl |= secondary_job->tmu_dirty_rcl;
+            primary_job->uses_zs |= secondary_job->uses_zs;
+            primary_job->writes_zs |= secondary_job->writes_zs;
 
             primary_job->uses_buffer_device_address |=
                secondary_job->uses_buffer_device_address;

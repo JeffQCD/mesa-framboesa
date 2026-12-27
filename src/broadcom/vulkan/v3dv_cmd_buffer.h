@@ -247,6 +247,12 @@ struct v3dv_job {
    /* If this job has been configured to use early Z/S clear */
    bool early_zs_clear;
 
+   /* If any draw call in the job may use or modify the depth/stencil values
+    * in the tile buffer.
+    */
+   bool uses_zs;
+   bool writes_zs;
+
    /* Number of draw calls recorded into the job */
    uint32_t draw_count;
 

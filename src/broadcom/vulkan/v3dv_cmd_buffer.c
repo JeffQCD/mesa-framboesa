@@ -2925,6 +2925,53 @@ job_update_double_buffer_score(struct v3dv_job *job,
                                   &job->double_buffer_score);
 }
 
+static bool
+stencil_face_may_write(const struct vk_stencil_test_face_state *face)
+{
+   return (face->write_mask & 0xff) != 0 &&
+          (face->op.pass != VK_STENCIL_OP_KEEP ||
+           face->op.depth_fail != VK_STENCIL_OP_KEEP ||
+           (face->op.compare != VK_COMPARE_OP_ALWAYS &&
+            face->op.fail != VK_STENCIL_OP_KEEP));
+}
+
+/* Tracks if the job uses or modifies the depth/stencil values in the tile
+ * buffer, so we can skip tile loads and stores that are not needed.
+ */
+static void
+job_update_zs_usage(struct v3dv_job *job,
+                    const struct v3dv_pipeline *pipeline,
+                    const struct vk_dynamic_graphics_state *dyn)
+{
+   if (job->writes_zs)
+      return;
+
+   const bool has_depth =
+      pipeline->rendering_info.depth_attachment_format != VK_FORMAT_UNDEFINED;
+   if (dyn->ds.depth.test_enable && has_depth) {
+      job->writes_zs |= dyn->ds.depth.write_enable;
+      job->uses_zs |= dyn->ds.depth.write_enable ||
+                      dyn->ds.depth.compare_op != VK_COMPARE_OP_ALWAYS;
+   }
+
+   /* This is only supported on V3D 7.1 and uses the stored depth */
+   if (dyn->ds.depth.bounds_test.enable && has_depth)
+      job->uses_zs = true;
+
+   const bool has_stencil =
+      pipeline->rendering_info.stencil_attachment_format != VK_FORMAT_UNDEFINED;
+   if (dyn->ds.stencil.test_enable && has_stencil) {
+      const struct vk_stencil_test_face_state *front = &dyn->ds.stencil.front;
+      const struct vk_stencil_test_face_state *back = &dyn->ds.stencil.back;
+      const bool writes_stencil =
+         stencil_face_may_write(front) || stencil_face_may_write(back);
+      job->writes_zs |= writes_stencil;
+      job->uses_zs |= writes_stencil ||
+                      front->op.compare != VK_COMPARE_OP_ALWAYS ||
+                      back->op.compare != VK_COMPARE_OP_ALWAYS;
+   }
+}
+
 void
 v3dv_cmd_buffer_emit_pre_draw(struct v3dv_cmd_buffer *cmd_buffer,
                               bool indexed, bool indirect,
@@ -2956,6 +3003,8 @@ v3dv_cmd_buffer_emit_pre_draw(struct v3dv_cmd_buffer *cmd_buffer,
    /* Track VK_KHR_buffer_device_address usage in the job */
    struct v3dv_pipeline *pipeline = cmd_buffer->state.gfx.pipeline;
    job->uses_buffer_device_address |= pipeline->uses_buffer_device_address;
+
+   job_update_zs_usage(job, pipeline, &cmd_buffer->vk.dynamic_graphics_state);
 
    /* If this job is serialized (has consumed a barrier) then check if we need
     * to sync at the binning stage by testing if the binning shaders involved
