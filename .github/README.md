@@ -12,7 +12,7 @@ favours a particular program.
 
 ## What is different
 
-Nine patches on top of upstream Mesa [`c2d46a57663`](https://gitlab.freedesktop.org/mesa/mesa/-/commit/c2d46a57663).
+Ten patches on top of upstream Mesa [`c2d46a57663`](https://gitlab.freedesktop.org/mesa/mesa/-/commit/c2d46a57663).
 
 **Faster**
 
@@ -27,6 +27,7 @@ Nine patches on top of upstream Mesa [`c2d46a57663`](https://gitlab.freedesktop.
 | Patch | What went wrong before |
 |---|---|
 | [Partial render areas](https://github.com/JeffQCD/mesa-framboesa/commit/e59f40401a2) | Clearing part of the screen could erase what was next to it |
+| [Direct output to the screen](https://github.com/JeffQCD/mesa-framboesa/commit/72d98e4b5ab) | Programs that draw straight to the display, without a desktop, could have their 1080p screen buffers refused. New in recent versions of Mesa |
 | [Depth clipping](https://github.com/JeffQCD/mesa-framboesa/commit/aaeada8b4a0) | Holes in what is drawn exactly at the far plane, such as a game's sky |
 | [Linear images, contents](https://github.com/JeffQCD/mesa-framboesa/commit/05930204d71) | A program could see an old version of a picture it had just changed (images in linear layout) |
 | [Linear images, planes](https://github.com/JeffQCD/mesa-framboesa/commit/3b3ce6fd0b8) | Some video formats could crash the program (images in linear layout with several planes) |
