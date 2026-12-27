@@ -257,6 +257,10 @@ struct v3dv_device {
    /* Resources used for meta operations */
    struct {
       mtx_t mtx;
+
+      /* Last ID used for copies of linear images that we need to sample */
+      uint64_t linear_copy_id;
+
       struct {
          VkPipelineLayout p_layout;
          struct hash_table *cache; /* v3dv_meta_color_clear_pipeline */

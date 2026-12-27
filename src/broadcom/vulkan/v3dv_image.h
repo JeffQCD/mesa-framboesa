@@ -203,6 +203,14 @@ struct v3dv_image_view {
     * This would represent a view over the tiled shadow image.
     */
    struct v3dv_image_view *shadow;
+
+   /* Only for shadow views: the view of the linear image it stands for */
+   struct v3dv_image_view *shadow_of;
+
+   /* Last copy to the shadow image, for graphics and compute. See
+    * v3dv_cmd_buffer_state::linear_sampling. Protected by meta.mtx.
+    */
+   uint64_t shadow_copy_id[2];
 };
 
 VkResult v3dv_create_image_view(struct v3dv_device *device,

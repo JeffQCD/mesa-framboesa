@@ -508,6 +508,21 @@ struct v3dv_cmd_buffer_state {
    /* Barrier state tracking */
    struct v3dv_barrier_state barrier;
 
+   /* Sampling from linear images, which requires a tiled copy. The copy is
+    * valid until the next point where the image contents may change.
+    */
+   struct {
+      /* ID of the current copies, for graphics and compute. 0 if none. */
+      uint64_t copy_id[2];
+
+      /* Bind points (1 << is_compute) that have used linear images, and those
+       * that must check if their copies are up-to-date before the next draw
+       * or dispatch.
+       */
+      uint8_t used;
+      uint8_t stale;
+   } linear_sampling;
+
    /* Secondary command buffer state */
    struct {
       bool occlusion_query_enable;

@@ -77,6 +77,22 @@ v3dv_job_add_bo_unchecked(struct v3dv_job *job, struct v3dv_bo *bo)
    job->bo_handle_mask |= bo->handle_bit;
 }
 
+/* To be called when the contents of linear images may have changed, so we copy
+ * them again if they are sampled after this point.
+ */
+static void
+cmd_buffer_invalidate_linear_copies(struct v3dv_cmd_buffer *cmd_buffer)
+{
+   struct v3dv_cmd_buffer_state *state = &cmd_buffer->state;
+   state->linear_sampling.copy_id[0] = 0;
+   state->linear_sampling.copy_id[1] = 0;
+   state->linear_sampling.stale = state->linear_sampling.used;
+}
+
+static void
+cmd_buffer_refresh_linear_copies(struct v3dv_cmd_buffer *cmd_buffer,
+                                 bool is_compute);
+
 static void
 cmd_buffer_init(struct v3dv_cmd_buffer *cmd_buffer,
                 struct v3dv_device *device)
@@ -1408,6 +1424,9 @@ v3dv_CmdBeginRenderPass2(VkCommandBuffer commandBuffer,
    state->render_area = pRenderPassBegin->renderArea;
    constraint_clip_window_to_render_area(cmd_buffer);
 
+   /* The render pass may have external dependencies */
+   cmd_buffer_invalidate_linear_copies(cmd_buffer);
+
    /* Setup for first subpass */
    v3dv_cmd_buffer_subpass_start(cmd_buffer, 0);
 }
@@ -1425,6 +1444,8 @@ v3dv_CmdNextSubpass2(VkCommandBuffer commandBuffer,
    /* Finish the previous subpass */
    v3dv_cmd_buffer_subpass_finish(cmd_buffer);
    cmd_buffer_subpass_handle_pending_resolves(cmd_buffer);
+
+   cmd_buffer_invalidate_linear_copies(cmd_buffer);
 
    /* Start the next subpass */
    v3dv_cmd_buffer_subpass_start(cmd_buffer, state->subpass_idx + 1);
@@ -1841,6 +1862,8 @@ v3dv_CmdEndRenderPass2(VkCommandBuffer commandBuffer,
 
    cmd_buffer_subpass_handle_pending_resolves(cmd_buffer);
 
+   cmd_buffer_invalidate_linear_copies(cmd_buffer);
+
    /* We are no longer inside a render pass */
    state->framebuffer = NULL;
    state->pass = NULL;
@@ -2055,6 +2078,9 @@ v3dv_CmdExecuteCommands(VkCommandBuffer commandBuffer,
       cmd_buffer_execute_outside_pass(primary,
                                       commandBufferCount, pCommandBuffers);
    }
+
+   /* The secondaries may have barriers */
+   cmd_buffer_invalidate_linear_copies(primary);
 }
 
 static void
@@ -2610,6 +2636,11 @@ v3dv_cmd_buffer_meta_state_pop(struct v3dv_cmd_buffer *cmd_buffer,
       }
    }
 
+   /* The draw calls of the meta operation didn't check the descriptor sets
+    * that we have just restored.
+    */
+   state->linear_sampling.stale = state->linear_sampling.used;
+
    /* We only need to restore push constant data if we had any data in the
     * original command buffer and the meta operation wrote new push constant
     * data.
@@ -2901,6 +2932,8 @@ v3dv_cmd_buffer_emit_pre_draw(struct v3dv_cmd_buffer *cmd_buffer,
 {
    assert(cmd_buffer->state.gfx.pipeline);
    assert(!(cmd_buffer->state.gfx.pipeline->active_stages & VK_SHADER_STAGE_COMPUTE_BIT));
+
+   cmd_buffer_refresh_linear_copies(cmd_buffer, false);
 
    /* If we emitted a pipeline barrier right before this draw we won't have
     * an active job. In that case, create a new job continuing the current
@@ -3576,6 +3609,8 @@ v3dv_cmd_buffer_emit_pipeline_barrier(struct v3dv_cmd_buffer *cmd_buffer,
    if (!state.dst_mask)
       return;
 
+   cmd_buffer_invalidate_linear_copies(cmd_buffer);
+
    /* If we have a recording job, finish it here */
    if (cmd_buffer->state.job)
       v3dv_cmd_buffer_finish_job(cmd_buffer);
@@ -3725,8 +3760,14 @@ handle_sample_from_linear_image(struct v3dv_cmd_buffer *cmd_buffer,
       if (!desc->image_view)
          continue;
 
-      struct v3dv_image *image = (struct v3dv_image *) desc->image_view->vk.image;
-      struct v3dv_image_view *view = (struct v3dv_image_view *) desc->image_view;
+      /* If we have already rewritten this descriptor we still need to update
+       * the copy, since the linear image may have changed.
+       */
+      struct v3dv_image_view *view = desc->image_view;
+      if (view->shadow_of)
+         view = view->shadow_of;
+
+      struct v3dv_image *image = (struct v3dv_image *) view->vk.image;
       if (image->tiled || view->vk.view_type == VK_IMAGE_VIEW_TYPE_1D ||
                           view->vk.view_type == VK_IMAGE_VIEW_TYPE_1D_ARRAY) {
          continue;
@@ -3892,10 +3933,25 @@ handle_sample_from_linear_image(struct v3dv_cmd_buffer *cmd_buffer,
       }
 
       view->shadow = v3dv_image_view_from_handle(tiled_view);
+      view->shadow->shadow_of = view;
+
+      /* Skip the copy if this command buffer has already done it and the image
+       * can't have changed since then. IDs are never shared between command
+       * buffers or bind points, since each one needs its own copy and barrier.
+       */
+      struct v3dv_cmd_buffer_state *state = &cmd_buffer->state;
+      state->linear_sampling.used |= 1 << is_compute;
+      if (!state->linear_sampling.copy_id[is_compute]) {
+         state->linear_sampling.copy_id[is_compute] =
+            ++device->meta.linear_copy_id;
+      }
+      const uint64_t copy_id = state->linear_sampling.copy_id[is_compute];
+      const bool needs_copy = view->shadow_copy_id[is_compute] != copy_id;
+      view->shadow_copy_id[is_compute] = copy_id;
 
       mtx_unlock(&device->meta.mtx);
 
-      /* Rewrite the descriptor to use the shadow view */
+      /* Rewrite the descriptor to use the shadow view, if needed */
       VkDescriptorImageInfo desc_image_info = {
          .sampler = v3dv_sampler_to_handle(desc->sampler),
          .imageView = tiled_view,
@@ -3910,7 +3966,11 @@ handle_sample_from_linear_image(struct v3dv_cmd_buffer *cmd_buffer,
          .descriptorType = desc->type,
          .pImageInfo = &desc_image_info,
       };
-      v3dv_UpdateDescriptorSets(vk_device, 1, &write, 0, NULL);
+      if (desc->image_view != view->shadow)
+         v3dv_UpdateDescriptorSets(vk_device, 1, &write, 0, NULL);
+
+      if (!needs_copy)
+         continue;
 
       /* Now we need to actually copy the pixel data from the linear image
        * into the tiled image storage to ensure it is up-to-date.
@@ -4003,6 +4063,29 @@ handle_sample_from_linear_image(struct v3dv_cmd_buffer *cmd_buffer,
                       "TFU doesn't support copy. Expect corruption.\n");
          }
       }
+   }
+}
+
+/* Copies again the linear images in the bound descriptor sets if they may have
+ * changed since we last copied them.
+ */
+static void
+cmd_buffer_refresh_linear_copies(struct v3dv_cmd_buffer *cmd_buffer,
+                                 bool is_compute)
+{
+   struct v3dv_cmd_buffer_state *state = &cmd_buffer->state;
+   if (likely(!(state->linear_sampling.stale & (1 << is_compute))))
+      return;
+
+   state->linear_sampling.stale &= ~(1 << is_compute);
+
+   struct v3dv_descriptor_state *descriptor_state =
+      is_compute ? &state->compute.descriptor_state :
+                   &state->gfx.descriptor_state;
+   u_foreach_bit(i, descriptor_state->valid) {
+      handle_sample_from_linear_image(cmd_buffer,
+                                      descriptor_state->descriptor_sets[i],
+                                      is_compute);
    }
 }
 
@@ -4398,6 +4481,8 @@ cmd_buffer_emit_pre_dispatch(struct v3dv_cmd_buffer *cmd_buffer)
    assert(cmd_buffer->state.compute.pipeline);
    assert(cmd_buffer->state.compute.pipeline->active_stages ==
           VK_SHADER_STAGE_COMPUTE_BIT);
+
+   cmd_buffer_refresh_linear_copies(cmd_buffer, true);
 
    cmd_buffer->state.dirty &= ~(V3DV_CMD_DIRTY_COMPUTE_PIPELINE |
                                 V3DV_CMD_DIRTY_COMPUTE_DESCRIPTOR_SETS);
