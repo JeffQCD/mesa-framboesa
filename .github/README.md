@@ -12,7 +12,7 @@ favours a particular program.
 
 ## What is different
 
-Twelve patches on top of upstream Mesa [`c2d46a57663`](https://gitlab.freedesktop.org/mesa/mesa/-/commit/c2d46a57663).
+Thirteen patches on top of upstream Mesa [`c2d46a57663`](https://gitlab.freedesktop.org/mesa/mesa/-/commit/c2d46a57663).
 
 **Faster**
 
@@ -30,6 +30,7 @@ Twelve patches on top of upstream Mesa [`c2d46a57663`](https://gitlab.freedeskto
 | [Partial render areas](https://github.com/JeffQCD/mesa-framboesa/commit/e59f40401a2) | Clearing part of the screen could erase what was next to it |
 | [Direct output to the screen](https://github.com/JeffQCD/mesa-framboesa/commit/72d98e4b5ab) | Programs that draw straight to the display, without a desktop, could have their 1080p screen buffers refused. New in recent versions of Mesa |
 | [Depth clipping](https://github.com/JeffQCD/mesa-framboesa/commit/aaeada8b4a0) | Holes in what is drawn exactly at the far plane, such as a game's sky |
+| [Unused vertex data](https://github.com/JeffQCD/mesa-framboesa/commit/d1c1169acd4) | When a program sent data for each vertex that the drawing did not use, parts of 3D models could go missing, and in some cases the GPU hung |
 | [Clipping in geometry shaders](https://github.com/JeffQCD/mesa-framboesa/commit/9d3d06fa55c) | Programs that cut objects along a plane (`gl_ClipDistance`) from a geometry shader, a step that creates or changes shapes on the GPU, had the cut ignored |
 | [Linear images, contents](https://github.com/JeffQCD/mesa-framboesa/commit/05930204d71) | A program could see an old version of a picture it had just changed (images in linear layout) |
 | [Linear images, planes](https://github.com/JeffQCD/mesa-framboesa/commit/3b3ce6fd0b8) | Some video formats could crash the program (images in linear layout with several planes) |
