@@ -12,7 +12,7 @@ favours a particular program.
 
 ## What is different
 
-Ten patches on top of upstream Mesa [`c2d46a57663`](https://gitlab.freedesktop.org/mesa/mesa/-/commit/c2d46a57663).
+Eleven patches on top of upstream Mesa [`c2d46a57663`](https://gitlab.freedesktop.org/mesa/mesa/-/commit/c2d46a57663).
 
 **Faster**
 
@@ -21,6 +21,7 @@ Ten patches on top of upstream Mesa [`c2d46a57663`](https://gitlab.freedesktop.o
 | [Early-Z with `discard`](https://github.com/JeffQCD/mesa-framboesa/commit/65fc969cfd8) | The GPU skips what is hidden behind something else, even in objects with cut-out textures (leaves, fences, hair) |
 | [Early-Z with stencil](https://github.com/JeffQCD/mesa-framboesa/commit/7e1e1445c05) | The same for objects drawn with the stencil test, a mask used for shadows, water and other effects |
 | [Dynamic rendering](https://github.com/JeffQCD/mesa-framboesa/commit/7cb5eb594cf) | In programs that use this Vulkan feature, the GPU no longer reloads the old picture for nothing at resolutions such as 1080p |
+| [Unused depth buffer](https://github.com/JeffQCD/mesa-framboesa/commit/cff541a82f7) | Many programs keep the depth buffer (what is in front of what) attached even when drawing things that don't need it. The GPU no longer reads it from memory and writes it back for nothing |
 
 **Fixed**
 
