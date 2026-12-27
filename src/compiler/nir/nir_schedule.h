@@ -58,6 +58,13 @@ typedef struct nir_schedule_options {
     * will try to reduce register usage.
     */
    int threshold;
+   /* If not zero, the scheduler can only move an instruction that doesn't free
+    * registers up to this many places ahead of the first instruction that is
+    * still pending, in the original order of the block. Without a limit it can
+    * start a lot of independent paths before finishing any of them, which is
+    * bad for register pressure.
+    */
+   unsigned window;
    /* If set, instead of trying to optimise parallelism, the scheduler will try
     * to always minimise register pressure. This can be used as a fallback when
     * register allocation fails so that it can at least try to generate a

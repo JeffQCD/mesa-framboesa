@@ -567,6 +567,7 @@ struct v3d_compiler_strategy {
         bool move_buffer_loads;
         bool disable_tmu_pipelining;
         uint32_t max_tmu_spills;
+        uint32_t sched_window;
 };
 
 static struct v3d_compile *
@@ -596,6 +597,7 @@ vir_compile_init(const struct v3d_compiler *compiler,
         c->min_threads_for_reg_alloc = strategy->min_threads;
         c->max_tmu_spills = strategy->max_tmu_spills;
         c->fallback_scheduler = fallback_scheduler;
+        c->sched_window = strategy->sched_window;
         c->disable_general_tmu_sched = strategy->disable_general_tmu_sched;
         c->disable_tmu_pipelining = strategy->disable_tmu_pipelining;
         c->disable_constant_ubo_load_sorting = strategy->disable_ubo_load_sorting;
@@ -2183,6 +2185,7 @@ v3d_attempt_compile(struct v3d_compile *c)
                  * shaders to hit 4 threads.
                  */
                 .threshold = c->threads == 4 ? 24 : 48,
+                .window = c->sched_window,
 
                 /* Vertex shaders share the same memory for inputs and outputs,
                  * fragment and geometry shaders do not.
@@ -2264,10 +2267,14 @@ int v3d_shaderdb_dump(struct v3d_compile *c,
  * to contribute to register pressure in order to be able to compile the
  * shader successfully while meeting thread count requirements.
  *
- * Note that strategies 4 ("disable TMU pipelining") and 5 ("fallback
- * scheduler") are kept as separate entries: 4 uses the normal scheduler and
- * is the best result for a number of shaders, while 5 (the last entry, which
+ * Note that strategies 5 ("disable TMU pipelining") and 7 ("fallback
+ * scheduler") are kept as separate entries: 5 uses the normal scheduler and
+ * is the best result for a number of shaders, while 7 (the last entry, which
  * vir_compile_init flags as the fallback scheduler) is the last resort.
+ *
+ * Limiting how far the NIR scheduler can look for instructions (strategies 2
+ * and 6) helps shaders with a lot of independent paths, but it makes others
+ * longer, so we only do it when the alternative is losing threads or spilling.
  *
  * V3D 4.1+ has a min thread count of 2, but we can use 1 here to also
  * cover previous hardware as well (meaning that we are not limiting
@@ -2275,12 +2282,14 @@ int v3d_shaderdb_dump(struct v3d_compile *c,
  * because v3d_nir_to_vir will cap this to the actual minimum.
  */
 static const struct v3d_compiler_strategy strategies[] = {
-        /*0*/ { "default",                        4, 4, false, false, false, false, false, false,  0 },
-        /*1*/ { "disable 4t pressure opts",       4, 4, true,  true,  true,  true,  false, false,  0 },
-        /*2*/ { "lower thread count",             2, 1, false, false, false, false, false, false, -1 },
-        /*3*/ { "disable 2t pressure opts",       2, 1, true,  true,  true,  true,  true,  false, -1 },
-        /*4*/ { "disable TMU pipelining (2t)",    2, 1, true,  true,  true,  true,  true,  true,  -1 },
-        /*5*/ { "fallback scheduler",             2, 1, true,  true,  true,  true,  true,  true,  -1 }
+        /*0*/ { "default",                        4, 4, false, false, false, false, false, false,  0,  0 },
+        /*1*/ { "disable 4t pressure opts",       4, 4, true,  true,  true,  true,  false, false,  0,  0 },
+        /*2*/ { "4t scheduling window",           4, 4, false, false, false, false, false, false,  0, 24 },
+        /*3*/ { "lower thread count",             2, 1, false, false, false, false, false, false, -1,  0 },
+        /*4*/ { "disable 2t pressure opts",       2, 1, true,  true,  true,  true,  true,  false, -1,  0 },
+        /*5*/ { "disable TMU pipelining (2t)",    2, 1, true,  true,  true,  true,  true,  true,  -1,  0 },
+        /*6*/ { "2t scheduling window",           2, 1, false, false, false, false, true,  false, -1, 24 },
+        /*7*/ { "fallback scheduler",             2, 1, true,  true,  true,  true,  true,  true,  -1,  0 }
 };
 
 /**
@@ -2320,15 +2329,17 @@ skip_compile_strategy(struct v3d_compile *c, uint32_t idx)
     * assume any shader with difficult RA most likely has UBO / SSBO loads so
     * we never try to skip it.
     */
-   case 3:
+   case 4:
           assert(c->threads < 4);
           return false;
    /* TMU pipelining: skip if we didn't pipeline any TMU ops */
-   case 4:
+   case 5:
            return !c->pipelined_any_tmu;
-   /* Strategy 2 ("lower thread count") changes spilling behaviour and is
-    * handled by the max_tmu_spills guard above; strategy 5 (fallback
-    * scheduler) is the last resort and is never skipped.
+   /* Strategies 2 and 6 (scheduling window) change the order of the
+    * instructions, so they are never skipped. Strategy 3 ("lower thread
+    * count") changes spilling behaviour and is handled by the max_tmu_spills
+    * guard above; strategy 7 (fallback scheduler) is the last resort and is
+    * never skipped.
     */
    default:
            return false;

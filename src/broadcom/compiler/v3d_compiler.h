@@ -695,6 +695,9 @@ struct v3d_compile {
          */
         bool fallback_scheduler;
 
+        /* If not zero, nir_schedule_options::window */
+        uint32_t sched_window;
+
         /* Disable TMU pipelining. This may increase the chances of being able
          * to compile shaders with high register pressure that require to emit
          * TMU spills.

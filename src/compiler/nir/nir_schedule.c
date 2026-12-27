@@ -64,6 +64,9 @@ typedef struct {
    nir_instr *instr;
    bool partially_evaluated_path;
 
+   /* Position of the instruction in the block before scheduling. */
+   unsigned original_index;
+
    /* Approximate estimate of the delay between starting this instruction and
     * its results being available.
     *
@@ -108,6 +111,9 @@ typedef struct {
     * scheduled.
     */
    int pressure;
+
+   /* Last original_index that nir_schedule_options::window allows. */
+   unsigned window_end;
 
    /* Options specified by the backend */
    const nir_schedule_options *options;
@@ -682,6 +688,13 @@ nir_schedule_choose_instruction_fallback(nir_schedule_scoreboard *scoreboard)
    return chosen;
 }
 
+static bool
+nir_schedule_in_window(nir_schedule_scoreboard *scoreboard,
+                       nir_schedule_node *n)
+{
+   return n->original_index <= scoreboard->window_end;
+}
+
 /**
  * Chooses an instruction to schedule using the Goodman/Hsu (1988) CSP (Code
  * Scheduling for Parallelism) heuristic.
@@ -698,6 +711,9 @@ nir_schedule_choose_instruction_csp(nir_schedule_scoreboard *scoreboard)
     * cost.
     */
    list_for_each_entry(nir_schedule_node, n, &scoreboard->dag->heads, dag.link) {
+      if (!nir_schedule_in_window(scoreboard, n))
+         continue;
+
       if (scoreboard->time < n->ready_time)
          continue;
 
@@ -716,6 +732,9 @@ nir_schedule_choose_instruction_csp(nir_schedule_scoreboard *scoreboard)
 
    /* Otherwise, choose the leader with the maximum cost. */
    list_for_each_entry(nir_schedule_node, n, &scoreboard->dag->heads, dag.link) {
+      if (!nir_schedule_in_window(scoreboard, n))
+         continue;
+
       if (!chosen || chosen->max_delay < n->max_delay)
          chosen = n;
    }
@@ -778,6 +797,9 @@ nir_schedule_choose_instruction_csr(nir_schedule_scoreboard *scoreboard)
 
    /* Find a partially evaluated path and try to finish it off */
    list_for_each_entry(nir_schedule_node, n, &scoreboard->dag->heads, dag.link) {
+      if (!nir_schedule_in_window(scoreboard, n))
+         continue;
+
       if (n->partially_evaluated_path &&
           (!chosen || chosen->max_delay < n->max_delay)) {
          chosen = n;
@@ -801,6 +823,9 @@ nir_schedule_choose_instruction_csr(nir_schedule_scoreboard *scoreboard)
     * XXX: Should this prioritize ready?
     */
    list_for_each_entry(nir_schedule_node, n, &scoreboard->dag->heads, dag.link) {
+      if (!nir_schedule_in_window(scoreboard, n))
+         continue;
+
       if (nir_schedule_regs_freed(scoreboard, n) != 0)
          continue;
 
@@ -819,6 +844,9 @@ nir_schedule_choose_instruction_csr(nir_schedule_scoreboard *scoreboard)
 
    /* Pick the max delay of the remaining ready set. */
    list_for_each_entry(nir_schedule_node, n, &scoreboard->dag->heads, dag.link) {
+      if (!nir_schedule_in_window(scoreboard, n))
+         continue;
+
       if (n->ready_time > scoreboard->time)
          continue;
       if (!chosen || chosen->max_delay < n->max_delay)
@@ -835,6 +863,9 @@ nir_schedule_choose_instruction_csr(nir_schedule_scoreboard *scoreboard)
 
    /* Pick the max delay of the remaining leaders. */
    list_for_each_entry(nir_schedule_node, n, &scoreboard->dag->heads, dag.link) {
+      if (!nir_schedule_in_window(scoreboard, n))
+         continue;
+
       if (!chosen || chosen->max_delay < n->max_delay)
          chosen = n;
    }
@@ -1047,6 +1078,14 @@ static void
 nir_schedule_instructions(nir_schedule_scoreboard *scoreboard, nir_block *block)
 {
    while (!list_is_empty(&scoreboard->dag->heads)) {
+      scoreboard->window_end = UINT_MAX;
+      if (scoreboard->options->window) {
+         unsigned first = UINT_MAX;
+         list_for_each_entry(nir_schedule_node, n, &scoreboard->dag->heads, dag.link)
+            first = MIN2(first, n->original_index);
+         scoreboard->window_end = first + scoreboard->options->window;
+      }
+
       if (debug) {
          fprintf(stderr, "current list:\n");
          dump_state(scoreboard);
@@ -1144,11 +1183,13 @@ nir_schedule_block(nir_schedule_scoreboard *scoreboard, nir_block *block)
 
    scoreboard->dag = dag_create(mem_ctx);
 
+   unsigned index = 0;
    nir_foreach_instr(instr, block) {
       nir_schedule_node *n =
          rzalloc(mem_ctx, nir_schedule_node);
 
       n->instr = instr;
+      n->original_index = index++;
       n->delay = nir_schedule_get_delay(scoreboard, instr);
       dag_init_node(scoreboard->dag, &n->dag);
 
