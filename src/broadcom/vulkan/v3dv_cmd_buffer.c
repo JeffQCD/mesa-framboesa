@@ -3930,6 +3930,11 @@ handle_sample_from_linear_image(struct v3dv_cmd_buffer *cmd_buffer,
        */
       for (int p = 0; p < image->plane_count; p++) {
          VkImageAspectFlagBits plane_aspect = VK_IMAGE_ASPECT_PLANE_0_BIT << p;
+
+         /* The view may only include some of the planes of the image */
+         if (image->plane_count > 1 && !(view->vk.aspects & plane_aspect))
+            continue;
+
          struct VkImageCopy2 copy_region = {
             .sType = VK_STRUCTURE_TYPE_IMAGE_COPY_2,
             .srcSubresource = {
