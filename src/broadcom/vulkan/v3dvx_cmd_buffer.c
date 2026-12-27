@@ -1417,8 +1417,21 @@ v3dX(cmd_buffer_emit_viewport)(struct v3dv_cmd_buffer *cmd_buffer)
       float z1 = pipeline->negative_one_to_one ? translate_z - scale_z :
                                                  translate_z;
       float z2 = translate_z + scale_z;
-      clip.minimum_zw = MIN2(z1, z2);
-      clip.maximum_zw = MAX2(z1, z2);
+      float zmin = MIN2(z1, z2);
+      float zmax = MAX2(z1, z2);
+#if V3D_VERSION == 42
+      /* The hardware clips against these planes after applying the Z scale
+       * and offset, and the result may be rounded past the plane. Primitives
+       * that are exactly on it (for example, a sky drawn at the far plane)
+       * would then lose pieces, so move the planes by the smallest step.
+       */
+      if (zmin > 0.0f)
+         zmin = nextafterf(zmin, 0.0f);
+      if (zmax < 1.0f)
+         zmax = nextafterf(zmax, 1.0f);
+#endif
+      clip.minimum_zw = zmin;
+      clip.maximum_zw = zmax;
    }
 
    cl_emit(&job->bcl, VIEWPORT_OFFSET, vp) {
