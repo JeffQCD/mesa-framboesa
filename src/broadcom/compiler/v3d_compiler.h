@@ -1070,6 +1070,13 @@ struct v3d_fs_prog_data {
         bool writes_z;
         bool writes_z_from_fep;
         bool disable_ez;
+
+        /* Set along with disable_ez when the only reason for it is that the
+         * shader may kill fragments or samples. In that case it is still
+         * valid to do the EZ test as long as the EZ buffer is not updated.
+         */
+        bool ez_test_only;
+
         bool uses_center_w;
         bool uses_implicit_point_line_varyings;
         bool lock_scoreboard_on_first_thrsw;

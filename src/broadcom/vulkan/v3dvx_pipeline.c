@@ -454,9 +454,11 @@ pack_shader_state_record(struct v3dv_pipeline *pipeline)
 
       /* Set if the EZ test must be disabled (due to shader side
        * effects and the early_z flag not being present in the
-       * shader).
+       * shader). If the shader only kills fragments we can keep the
+       * test, since we disable EZ updates in CFG_BITS.
        */
-      shader.turn_off_early_z_test = prog_data_fs->disable_ez;
+      shader.turn_off_early_z_test =
+         prog_data_fs->disable_ez && !prog_data_fs->ez_test_only;
 
       shader.fragment_shader_uses_real_pixel_centre_w_in_addition_to_centroid_w2 =
          prog_data_fs->uses_center_w;

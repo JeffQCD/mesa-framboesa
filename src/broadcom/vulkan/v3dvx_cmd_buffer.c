@@ -2193,9 +2193,17 @@ v3dX(cmd_buffer_emit_configuration_bits)(struct v3dv_cmd_buffer *cmd_buffer)
 
       UNUSED bool enable_ez = cmd_buffer_update_ez_state(cmd_buffer, pipeline);
 #if V3D_VERSION == 42
+      /* If the FS may kill fragments, don't let the draw update the EZ buffer
+       * with the depth of fragments that may never reach the depth buffer.
+       */
+      const struct v3dv_shader_variant *fs_variant =
+         pipeline->shared_data->variants[BROADCOM_SHADER_FRAGMENT];
+      const bool fs_allows_ez_updates =
+         !fs_variant || !fs_variant->prog_data.fs->disable_ez;
+
       config.early_z_enable = enable_ez;
       config.early_z_updates_enable = config.early_z_enable &&
-         cmd_buffer->state.z_updates_enable;
+         cmd_buffer->state.z_updates_enable && fs_allows_ez_updates;
 #endif
 
       if (!dyn->rs.rasterizer_discard_enable) {
