@@ -3821,13 +3821,8 @@ handle_sample_from_linear_image(struct v3dv_cmd_buffer *cmd_buffer,
             };
             result = v3dv_AllocateMemory(vk_device, &alloc_info,
                                          &device->vk.alloc, &mem);
-            if (result != VK_SUCCESS) {
-               mesa_loge("Failed to copy linear 2D image for sampling."
-                         "Expect corruption.\n");
-               v3dv_DestroyImage(vk_device, tiled_image, &device->vk.alloc);
-               mtx_unlock(&device->meta.mtx);
-               continue;
-            }
+            if (result != VK_SUCCESS)
+               break;
 
             VkBindImageMemoryInfo bind_info = {
                .sType = VK_STRUCTURE_TYPE_BIND_IMAGE_MEMORY_INFO,
@@ -3843,16 +3838,27 @@ handle_sample_from_linear_image(struct v3dv_cmd_buffer *cmd_buffer,
                bind_info.pNext = &plane_bind_info;
             result = v3dv_BindImageMemory2(vk_device, 1, &bind_info);
             if (result != VK_SUCCESS) {
-               mesa_loge("Failed to copy linear 2D image for sampling."
-                         "Expect corruption.\n");
-               v3dv_DestroyImage(vk_device, tiled_image, &device->vk.alloc);
                v3dv_FreeMemory(vk_device, mem, &device->vk.alloc);
-               mtx_unlock(&device->meta.mtx);
-               continue;
+               break;
             }
          }
 
-         image->shadow = v3dv_image_from_handle(tiled_image);
+         struct v3dv_image *shadow = v3dv_image_from_handle(tiled_image);
+         if (result != VK_SUCCESS) {
+            mesa_loge("Failed to copy linear 2D image for sampling."
+                      "Expect corruption.\n");
+            /* Free the memory of the planes that we managed to bind */
+            for (int p = 0; p < (disjoint ? image->plane_count : 1); p++) {
+               v3dv_FreeMemory(vk_device,
+                               v3dv_device_memory_to_handle(shadow->planes[p].mem),
+                               &device->vk.alloc);
+            }
+            v3dv_DestroyImage(vk_device, tiled_image, &device->vk.alloc);
+            mtx_unlock(&device->meta.mtx);
+            continue;
+         }
+
+         image->shadow = shadow;
       }
 
       /* Create a shadow view that refers to the tiled image if needed */
