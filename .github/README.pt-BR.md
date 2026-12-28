@@ -12,7 +12,7 @@ favorece um programa específico.
 
 ## O que muda
 
-Vinte e dois patches sobre o Mesa original [`c2d46a57663`](https://gitlab.freedesktop.org/mesa/mesa/-/commit/c2d46a57663).
+Vinte e três patches sobre o Mesa original [`c2d46a57663`](https://gitlab.freedesktop.org/mesa/mesa/-/commit/c2d46a57663).
 
 **Mais rápido**
 
@@ -27,6 +27,7 @@ Vinte e dois patches sobre o Mesa original [`c2d46a57663`](https://gitlab.freede
 | [Menos trabalho da CPU por desenho](https://github.com/JeffQCD/mesa-framboesa/commit/f6571dc9cba) | Para cada objeto desenhado, o driver lista a memória que a GPU vai usar. Antes ele percorria todas as vagas possíveis, quase sempre vazias. Agora percorre só as usadas, o que deixa mais tempo de CPU para o programa |
 | [Limite da cor](https://github.com/JeffQCD/mesa-framboesa/commit/00f5f066fe8) | Muitos shaders terminam garantindo que a cor está dentro da faixa válida. Nos formatos de imagem mais comuns a GPU já faz isso sozinha, e agora esse passo a mais é retirado |
 | [Teste de opções](https://github.com/JeffQCD/mesa-framboesa/commit/071f9653192) | Um mesmo shader costuma servir para muitos tipos de material e confere, em cada ponto, quais opções estão ligadas. Cada conferência gastava dois passos da GPU. Agora gasta um |
+| [Cor que ninguém vê](https://github.com/JeffQCD/mesa-framboesa/commit/c3e86855a8d) | Para marcar sombras ou descobrir o que está na frente, programas costumam desenhar objetos com a cor desligada. A GPU ainda calculava a cor de cada ponto e depois a jogava fora. Agora ela pula esse trabalho |
 
 **Corrigido**
 
