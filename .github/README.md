@@ -12,7 +12,7 @@ favours a particular program.
 
 ## What is different
 
-Twenty patches on top of upstream Mesa [`c2d46a57663`](https://gitlab.freedesktop.org/mesa/mesa/-/commit/c2d46a57663).
+Twenty-two patches on top of upstream Mesa [`c2d46a57663`](https://gitlab.freedesktop.org/mesa/mesa/-/commit/c2d46a57663).
 
 **Faster**
 
@@ -26,6 +26,7 @@ Twenty patches on top of upstream Mesa [`c2d46a57663`](https://gitlab.freedeskto
 | [Buffer reads](https://github.com/JeffQCD/mesa-framboesa/commit/3412a8fb38c) | Some programs check, before every read, that it is within the data they own. That check cost more than the read itself. The GPU now does both in one go, which speeds up shaders that read a lot of vertex data this way |
 | [Less CPU work per draw](https://github.com/JeffQCD/mesa-framboesa/commit/f6571dc9cba) | For every object drawn, the driver lists the memory the GPU is going to use. It used to go through every possible slot, almost all of them empty. Now it only goes through the ones in use, which leaves more CPU time for the program |
 | [Colour limits](https://github.com/JeffQCD/mesa-framboesa/commit/00f5f066fe8) | Many shaders end by making sure that the colour is within the valid range. For the most common picture formats the GPU already does that by itself, so the extra step is now left out |
+| [Option checks](https://github.com/JeffQCD/mesa-framboesa/commit/071f9653192) | A single shader often serves many kinds of material and checks, for each point, which options are on. Each of those checks took the GPU two steps. Now it takes one |
 
 **Fixed**
 
