@@ -1502,12 +1502,12 @@ v3dX(cmd_buffer_emit_viewport)(struct v3dv_cmd_buffer *cmd_buffer)
       /* The hardware clips against these planes after applying the Z scale
        * and offset, and the result may be rounded past the plane. Primitives
        * that are exactly on it (for example, a sky drawn at the far plane)
-       * would then lose pieces, so move the planes by the smallest step.
+       * would then lose pieces, so move the planes by the rounding error,
+       * which depends on the largest depth and not on the plane itself.
        */
-      if (zmin > 0.0f)
-         zmin = nextafterf(zmin, 0.0f);
-      if (zmax < 1.0f)
-         zmax = nextafterf(zmax, 1.0f);
+      const float margin = MAX2(fabsf(zmin), fabsf(zmax)) * FLT_EPSILON;
+      zmin -= margin;
+      zmax += margin;
 #endif
       clip.minimum_zw = zmin;
       clip.maximum_zw = zmax;
