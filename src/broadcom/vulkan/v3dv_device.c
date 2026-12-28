@@ -2131,6 +2131,16 @@ v3dv_device_check_status(struct vk_device *vk_device)
    return VK_SUCCESS;
 }
 
+static VkResult
+device_get_timestamp(struct vk_device *device, uint64_t *timestamp)
+{
+   /* The kernel writes timestamp queries with ktime_get_ns(), which is
+    * CLOCK_MONOTONIC.
+    */
+   return vk_device_get_timestamp(device, VK_TIME_DOMAIN_CLOCK_MONOTONIC_KHR,
+                                  timestamp);
+}
+
 VKAPI_ATTR VkResult VKAPI_CALL
 v3dv_CreateDevice(VkPhysicalDevice physicalDevice,
                   const VkDeviceCreateInfo *pCreateInfo,
@@ -2187,6 +2197,7 @@ v3dv_CreateDevice(VkPhysicalDevice physicalDevice,
 
    device->vk.command_buffer_ops = &v3dv_cmd_buffer_ops;
    device->vk.copy_sync_payloads = vk_drm_syncobj_copy_payloads;
+   device->vk.get_timestamp = device_get_timestamp;
 
    vk_device_set_drm_fd(&device->vk, device->fd);
 
