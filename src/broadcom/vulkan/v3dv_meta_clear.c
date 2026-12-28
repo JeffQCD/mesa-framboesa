@@ -1073,6 +1073,15 @@ emit_subpass_color_clear_rects(struct v3dv_cmd_buffer *cmd_buffer,
    }
    assert(pipeline && pipeline->pipeline);
 
+   /* The hardware doesn't clamp the colors written to unorm formats that are
+    * stored as floats in the tile buffer.
+    */
+   VkClearColorValue color = *clear_color;
+   if (vk_format_is_unorm(format)) {
+      for (int i = 0; i < 4; i++)
+         color.float32[i] = SATURATE(color.float32[i]);
+   }
+
    /* Emit clear rects */
    v3dv_cmd_buffer_meta_state_push(cmd_buffer, false);
 
@@ -1080,7 +1089,7 @@ emit_subpass_color_clear_rects(struct v3dv_cmd_buffer *cmd_buffer,
    v3dv_CmdPushConstants(cmd_buffer_handle,
                          cmd_buffer->device->meta.depth_clear.p_layout,
                          VK_SHADER_STAGE_FRAGMENT_BIT, 0, 16,
-                         clear_color->float32);
+                         color.float32);
 
    v3dv_CmdBindPipeline(cmd_buffer_handle,
                         VK_PIPELINE_BIND_POINT_GRAPHICS,

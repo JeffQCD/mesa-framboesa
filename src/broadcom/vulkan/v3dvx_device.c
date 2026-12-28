@@ -308,10 +308,23 @@ v3dX(get_hw_clear_color)(const VkClearColorValue *color,
                      (color->uint32[2] & 0xff) << 16 |
                      (color->uint32[3] & 0xff) << 24);
    break;
-   case V3D_INTERNAL_TYPE_16F:
-      util_pack_color(color->float32, PIPE_FORMAT_R16G16B16A16_FLOAT, &uc);
+   case V3D_INTERNAL_TYPE_16F: {
+      /* The hardware doesn't clamp the clear color, so we need to do it for
+       * the normalized formats that are stored as floats in the tile buffer.
+       */
+      const bool is_unorm =
+         format->rt_type == V3D_OUTPUT_IMAGE_FORMAT_SRGB8_ALPHA8 ||
+         format->rt_type == V3D_OUTPUT_IMAGE_FORMAT_SRGB ||
+         format->rt_type == V3D_OUTPUT_IMAGE_FORMAT_RGB10_A2;
+      float rgba[4];
+      for (int i = 0; i < 4; i++) {
+         rgba[i] = is_unorm ? SATURATE(color->float32[i]) :
+                              color->float32[i];
+      }
+      util_pack_color(rgba, PIPE_FORMAT_R16G16B16A16_FLOAT, &uc);
       memcpy(hw_color, uc.ui, internal_size);
    break;
+   }
    case V3D_INTERNAL_TYPE_16UI:
    case V3D_INTERNAL_TYPE_16I:
       if (format->sw_unorm) {
