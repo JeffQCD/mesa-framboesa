@@ -24,6 +24,7 @@ Catorze patches sobre o Mesa original [`c2d46a57663`](https://gitlab.freedesktop
 | [Profundidade sem uso](https://github.com/JeffQCD/mesa-framboesa/commit/cff541a82f7) | Muitos programas deixam ligado o buffer de profundidade (o que está na frente do quê) mesmo ao desenhar o que não precisa dele. A GPU não o lê mais da memória nem o grava de volta à toa |
 | [Shaders pesados](https://github.com/JeffQCD/mesa-framboesa/commit/b578d2fe459) | Shaders são os programas que calculam cada ponto da imagem. Alguns, como borrões com muitas amostras, não cabiam na memória interna da GPU e rodavam pela metade da capacidade. Mais deles agora rodam com ela toda |
 | [Leitura de buffers](https://github.com/JeffQCD/mesa-framboesa/commit/3412a8fb38c) | Alguns programas conferem, antes de cada leitura, se ela está dentro dos próprios dados. Essa conferência custava mais que a leitura. Agora a GPU faz as duas de uma vez, o que acelera shaders que leem muitos dados de vértice assim |
+| [Menos trabalho da CPU por desenho](https://github.com/JeffQCD/mesa-framboesa/commit/f6571dc9cba) | Para cada objeto desenhado, o driver lista a memória que a GPU vai usar. Antes ele percorria todas as vagas possíveis, quase sempre vazias. Agora percorre só as usadas, o que deixa mais tempo de CPU para o programa |
 
 **Corrigido**
 
