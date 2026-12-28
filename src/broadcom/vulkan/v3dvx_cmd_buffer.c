@@ -1411,7 +1411,9 @@ v3dX(viewport_compute_xform)(const VkViewport *viewport,
 
    /* It seems that if the scale is small enough the hardware won't clip
     * correctly so we work around this my choosing the smallest scale that
-    * seems to work.
+    * seems to work. The clipper adds the offset before comparing with the
+    * planes, so what matters is the scale relative to the rounding error of
+    * the offset: ranges close to 0 can be much smaller.
     *
     * This case is exercised by CTS:
     * dEQP-VK.draw.renderpass.inverted_depth_ranges.nodepthclamp_deltazero
@@ -1420,9 +1422,15 @@ v3dX(viewport_compute_xform)(const VkViewport *viewport,
     * CLIPPER_Z_SCALE_AND_OFFSET_NO_GUARDBAND.
     */
 #if V3D_VERSION <= 42
-   const float min_abs_scale = 0.0005f;
-   if (fabs(scale[2]) < min_abs_scale)
+   const float min_abs_scale = MAX2(0.0005f * MAX2(n, f), 0.0000001f);
+   if (fabs(scale[2]) < min_abs_scale) {
       scale[2] = scale[2] < 0 ? -min_abs_scale : min_abs_scale;
+      /* Depth saturates at 1, so grow the range towards 0 instead. If it is
+       * empty we want that saturation, since it gives the exact depth.
+       */
+      if (n != f && n + scale[2] > 1.0f)
+         translate[2] = f - scale[2];
+   }
 #endif
 }
 
