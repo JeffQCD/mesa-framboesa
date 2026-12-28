@@ -12,7 +12,7 @@ favorece um programa específico.
 
 ## O que muda
 
-Vinte e três patches sobre o Mesa original [`c2d46a57663`](https://gitlab.freedesktop.org/mesa/mesa/-/commit/c2d46a57663).
+Vinte e quatro patches sobre o Mesa original [`c2d46a57663`](https://gitlab.freedesktop.org/mesa/mesa/-/commit/c2d46a57663).
 
 **Mais rápido**
 
@@ -35,6 +35,7 @@ Vinte e três patches sobre o Mesa original [`c2d46a57663`](https://gitlab.freed
 |---|---|
 | [Áreas parciais de desenho](https://github.com/JeffQCD/mesa-framboesa/commit/e59f40401a2) | Limpar uma parte da tela podia apagar o que estava ao lado |
 | [Saída direta para a tela](https://github.com/JeffQCD/mesa-framboesa/commit/72d98e4b5ab) | Programas que desenham direto na tela, sem área de trabalho, podiam ter os buffers de 1080p recusados. Surgiu em versões recentes do Mesa |
+| [Leitura da imagem da tela](https://github.com/JeffQCD/mesa-framboesa/commit/23a66a5a929) | Alguns programas que desenham direto na tela, sem área de trabalho, nem abriam: o driver dizia que os shaders podiam ler a imagem exibida e depois se recusava a criá-la |
 | [Recorte em profundidade](https://github.com/JeffQCD/mesa-framboesa/commit/aaeada8b4a0) | Buracos no que é desenhado exatamente no plano mais distante, como o céu de um jogo |
 | [Recorte em profundidade, faixa invertida](https://github.com/JeffQCD/mesa-framboesa/commit/781a178e02a) | Os mesmos buracos em programas que guardam a profundidade ao contrário, com o mais próximo no valor mais alto |
 | [Faixas estreitas de profundidade](https://github.com/JeffQCD/mesa-framboesa/commit/37ce35838bc) | Programas podem reservar uma fatia bem fina da profundidade para alguns objetos. Se a fatia ficava em uma das pontas, os objetos podiam sumir |

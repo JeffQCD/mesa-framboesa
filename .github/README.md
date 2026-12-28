@@ -12,7 +12,7 @@ favours a particular program.
 
 ## What is different
 
-Twenty-three patches on top of upstream Mesa [`c2d46a57663`](https://gitlab.freedesktop.org/mesa/mesa/-/commit/c2d46a57663).
+Twenty-four patches on top of upstream Mesa [`c2d46a57663`](https://gitlab.freedesktop.org/mesa/mesa/-/commit/c2d46a57663).
 
 **Faster**
 
@@ -35,6 +35,7 @@ Twenty-three patches on top of upstream Mesa [`c2d46a57663`](https://gitlab.free
 |---|---|
 | [Partial render areas](https://github.com/JeffQCD/mesa-framboesa/commit/e59f40401a2) | Clearing part of the screen could erase what was next to it |
 | [Direct output to the screen](https://github.com/JeffQCD/mesa-framboesa/commit/72d98e4b5ab) | Programs that draw straight to the display, without a desktop, could have their 1080p screen buffers refused. New in recent versions of Mesa |
+| [Reading the screen image](https://github.com/JeffQCD/mesa-framboesa/commit/23a66a5a929) | Some programs that draw straight to the display, without a desktop, could not open at all: the driver said that shaders could read the image shown on screen, and then refused to create it |
 | [Depth clipping](https://github.com/JeffQCD/mesa-framboesa/commit/aaeada8b4a0) | Holes in what is drawn exactly at the far plane, such as a game's sky |
 | [Depth clipping, inverted range](https://github.com/JeffQCD/mesa-framboesa/commit/781a178e02a) | The same holes in programs that store depth the other way around, with the nearest objects at the highest value |
 | [Narrow depth ranges](https://github.com/JeffQCD/mesa-framboesa/commit/37ce35838bc) | Programs can reserve a very thin slice of the depth buffer for some objects. If that slice was at one of the ends, the objects could disappear |
