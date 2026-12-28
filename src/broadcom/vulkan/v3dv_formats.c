@@ -511,7 +511,24 @@ get_image_format_properties(
 
    if (view_usage & (VK_IMAGE_USAGE_SAMPLED_BIT |
                      VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT)) {
-      if (!(format_feature_flags & VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_BIT))
+      VkFormatFeatureFlags2 sampled_feature_flags = format_feature_flags;
+
+      /* Swapchain images for a display must be linear. We advertise the
+       * sampled usage for these surfaces, since we can sample from linear 2D
+       * images through a tiled copy, so we need to accept it here too or the
+       * swapchain creation fails. The copy is not done for input attachments,
+       * which we don't advertise.
+       */
+      if (tiling == VK_IMAGE_TILING_LINEAR &&
+          info->type == VK_IMAGE_TYPE_2D &&
+          !(view_usage & VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT) &&
+          vk_find_struct_const(info->pNext, WSI_IMAGE_CREATE_INFO_MESA)) {
+         sampled_feature_flags =
+            image_format_features(physical_device, info->format, v3dv_format,
+                                  VK_IMAGE_TILING_OPTIMAL);
+      }
+
+      if (!(sampled_feature_flags & VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_BIT))
          goto unsupported;
 
       /* Sampling of raster depth/stencil images is not supported. Since 1D

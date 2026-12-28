@@ -62,10 +62,13 @@ filter_surface_capabilities(VkSurfaceKHR _surface,
    /* Display images must be linear so they are restricted. This would
     * affect sampling usages too, but we don't restrict those since we
     * support on-the-fly conversion to UIF when sampling for simple 2D
-    * images at a performance penalty.
+    * images at a performance penalty. That conversion is not available for
+    * input attachments.
     */
-   if (surface->platform == VK_ICD_WSI_PLATFORM_DISPLAY)
-      caps->supportedUsageFlags &= ~VK_IMAGE_USAGE_STORAGE_BIT;
+   if (surface->platform == VK_ICD_WSI_PLATFORM_DISPLAY) {
+      caps->supportedUsageFlags &= ~(VK_IMAGE_USAGE_STORAGE_BIT |
+                                     VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT);
+   }
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL
