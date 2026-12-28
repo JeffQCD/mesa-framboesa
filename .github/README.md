@@ -23,6 +23,7 @@ Fourteen patches on top of upstream Mesa [`c2d46a57663`](https://gitlab.freedesk
 | [Dynamic rendering](https://github.com/JeffQCD/mesa-framboesa/commit/7cb5eb594cf) | In programs that use this Vulkan feature, the GPU no longer reloads the old picture for nothing at resolutions such as 1080p |
 | [Unused depth buffer](https://github.com/JeffQCD/mesa-framboesa/commit/cff541a82f7) | Many programs keep the depth buffer (what is in front of what) attached even when drawing things that don't need it. The GPU no longer reads it from memory and writes it back for nothing |
 | [Heavy shaders](https://github.com/JeffQCD/mesa-framboesa/commit/b578d2fe459) | Shaders are the programs that work out each point of the picture. Some, such as blurs with many samples, did not fit in the GPU's internal memory and ran at half capacity. More of them now run at full capacity |
+| [Buffer reads](https://github.com/JeffQCD/mesa-framboesa/commit/3412a8fb38c) | Some programs check, before every read, that it is within the data they own. That check cost more than the read itself. The GPU now does both in one go, which speeds up shaders that read a lot of vertex data this way |
 
 **Fixed**
 
