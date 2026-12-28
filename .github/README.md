@@ -12,7 +12,7 @@ favours a particular program.
 
 ## What is different
 
-Fourteen patches on top of upstream Mesa [`c2d46a57663`](https://gitlab.freedesktop.org/mesa/mesa/-/commit/c2d46a57663).
+Nineteen patches on top of upstream Mesa [`c2d46a57663`](https://gitlab.freedesktop.org/mesa/mesa/-/commit/c2d46a57663).
 
 **Faster**
 
@@ -25,6 +25,7 @@ Fourteen patches on top of upstream Mesa [`c2d46a57663`](https://gitlab.freedesk
 | [Heavy shaders](https://github.com/JeffQCD/mesa-framboesa/commit/b578d2fe459) | Shaders are the programs that work out each point of the picture. Some, such as blurs with many samples, did not fit in the GPU's internal memory and ran at half capacity. More of them now run at full capacity |
 | [Buffer reads](https://github.com/JeffQCD/mesa-framboesa/commit/3412a8fb38c) | Some programs check, before every read, that it is within the data they own. That check cost more than the read itself. The GPU now does both in one go, which speeds up shaders that read a lot of vertex data this way |
 | [Less CPU work per draw](https://github.com/JeffQCD/mesa-framboesa/commit/f6571dc9cba) | For every object drawn, the driver lists the memory the GPU is going to use. It used to go through every possible slot, almost all of them empty. Now it only goes through the ones in use, which leaves more CPU time for the program |
+| [Colour limits](https://github.com/JeffQCD/mesa-framboesa/commit/00f5f066fe8) | Many shaders end by making sure that the colour is within the valid range. For the most common picture formats the GPU already does that by itself, so the extra step is now left out |
 
 **Fixed**
 

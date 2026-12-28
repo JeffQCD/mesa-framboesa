@@ -12,7 +12,7 @@ favorece um programa específico.
 
 ## O que muda
 
-Catorze patches sobre o Mesa original [`c2d46a57663`](https://gitlab.freedesktop.org/mesa/mesa/-/commit/c2d46a57663).
+Dezenove patches sobre o Mesa original [`c2d46a57663`](https://gitlab.freedesktop.org/mesa/mesa/-/commit/c2d46a57663).
 
 **Mais rápido**
 
@@ -25,6 +25,7 @@ Catorze patches sobre o Mesa original [`c2d46a57663`](https://gitlab.freedesktop
 | [Shaders pesados](https://github.com/JeffQCD/mesa-framboesa/commit/b578d2fe459) | Shaders são os programas que calculam cada ponto da imagem. Alguns, como borrões com muitas amostras, não cabiam na memória interna da GPU e rodavam pela metade da capacidade. Mais deles agora rodam com ela toda |
 | [Leitura de buffers](https://github.com/JeffQCD/mesa-framboesa/commit/3412a8fb38c) | Alguns programas conferem, antes de cada leitura, se ela está dentro dos próprios dados. Essa conferência custava mais que a leitura. Agora a GPU faz as duas de uma vez, o que acelera shaders que leem muitos dados de vértice assim |
 | [Menos trabalho da CPU por desenho](https://github.com/JeffQCD/mesa-framboesa/commit/f6571dc9cba) | Para cada objeto desenhado, o driver lista a memória que a GPU vai usar. Antes ele percorria todas as vagas possíveis, quase sempre vazias. Agora percorre só as usadas, o que deixa mais tempo de CPU para o programa |
+| [Limite da cor](https://github.com/JeffQCD/mesa-framboesa/commit/00f5f066fe8) | Muitos shaders terminam garantindo que a cor está dentro da faixa válida. Nos formatos de imagem mais comuns a GPU já faz isso sozinha, e agora esse passo a mais é retirado |
 
 **Corrigido**
 
