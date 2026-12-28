@@ -1542,13 +1542,24 @@ format_is_tlb_unorm8(const struct util_format_description *desc)
    return true;
 }
 
+/* Dynamic color write enables can only disable more channels, so when the static
+ * mask is 0 we know that nothing is written.
+ */
+static bool
+color_attachment_is_written(const struct v3dv_pipeline *pipeline,
+                            uint32_t index)
+{
+   return ((pipeline->blend.color_write_masks >> (4 * index)) & 0xf) != 0xf;
+}
+
 static void
 v3d_fs_key_set_color_attachment(struct v3d_fs_key *key,
                                 const struct v3dv_pipeline_stage *p_stage,
                                 uint32_t index,
                                 VkFormat fb_format)
 {
-   key->cbufs |= 1 << index;
+   if (color_attachment_is_written(p_stage->pipeline, index))
+      key->cbufs |= 1 << index;
 
    enum pipe_format fb_pipe_format = vk_format_to_pipe_format(fb_format);
 
@@ -3155,7 +3166,8 @@ pipeline_populate_graphics_key(struct v3dv_pipeline *pipeline,
       if (ri->color_attachment_formats[i] == VK_FORMAT_UNDEFINED)
          continue;
 
-      key->cbufs |= 1 << i;
+      if (color_attachment_is_written(pipeline, i))
+         key->cbufs |= 1 << i;
 
       VkFormat fb_format = ri->color_attachment_formats[i];
       enum pipe_format fb_pipe_format = vk_format_to_pipe_format(fb_format);

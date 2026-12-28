@@ -1391,6 +1391,45 @@ v3d_nir_opt_tlb_color_clamp(nir_shader *s, struct v3d_compile *c)
                                           nir_metadata_control_flow, c);
 }
 
+static bool
+remove_unused_color_write(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+{
+        if (intr->intrinsic != nir_intrinsic_store_output)
+                return false;
+
+        struct v3d_compile *c = data;
+
+        nir_io_semantics sem = nir_intrinsic_io_semantics(intr);
+        if (sem.location < FRAG_RESULT_DATA0)
+                return false;
+
+        unsigned rt = sem.location - FRAG_RESULT_DATA0 +
+                      nir_src_as_uint(intr->src[1]);
+        if (c->fs_key->cbufs & (1 << rt))
+                return false;
+
+        /* The alpha of the first render target is also used to compute the
+         * coverage.
+         */
+        if (rt == 0 && c->fs_key->sample_alpha_to_coverage &&
+            !c->fs_key->software_blend) {
+                return false;
+        }
+
+        nir_instr_remove(&intr->instr);
+        return true;
+}
+
+/* Removes the writes to render targets that aren't bound or have all their
+ * channels masked out, so we don't compute colors that nobody will see.
+ */
+static bool
+v3d_nir_remove_unused_color_writes(nir_shader *s, struct v3d_compile *c)
+{
+        return nir_shader_intrinsics_pass(s, remove_unused_color_write,
+                                          nir_metadata_control_flow, c);
+}
+
 static void
 v3d_nir_lower_fs_early(struct v3d_compile *c)
 {
@@ -1412,6 +1451,8 @@ v3d_nir_lower_fs_early(struct v3d_compile *c)
 
                 NIR_PASS(_, c->s, v3d_nir_lower_blend, c);
         }
+
+        NIR_PASS(_, c->s, v3d_nir_remove_unused_color_writes, c);
 
         NIR_PASS(_, c->s, v3d_nir_lower_logic_ops, c);
         NIR_PASS(_, c->s, v3d_nir_lower_16bit_norm, c);
