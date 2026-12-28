@@ -12,7 +12,7 @@ favorece um programa específico.
 
 ## O que muda
 
-Dezenove patches sobre o Mesa original [`c2d46a57663`](https://gitlab.freedesktop.org/mesa/mesa/-/commit/c2d46a57663).
+Vinte patches sobre o Mesa original [`c2d46a57663`](https://gitlab.freedesktop.org/mesa/mesa/-/commit/c2d46a57663).
 
 **Mais rápido**
 
@@ -36,6 +36,7 @@ Dezenove patches sobre o Mesa original [`c2d46a57663`](https://gitlab.freedeskto
 | [Recorte em profundidade](https://github.com/JeffQCD/mesa-framboesa/commit/aaeada8b4a0) | Buracos no que é desenhado exatamente no plano mais distante, como o céu de um jogo |
 | [Recorte em profundidade, faixa invertida](https://github.com/JeffQCD/mesa-framboesa/commit/781a178e02a) | Os mesmos buracos em programas que guardam a profundidade ao contrário, com o mais próximo no valor mais alto |
 | [Faixas estreitas de profundidade](https://github.com/JeffQCD/mesa-framboesa/commit/37ce35838bc) | Programas podem reservar uma fatia bem fina da profundidade para alguns objetos. Se a fatia ficava em uma das pontas, os objetos podiam sumir |
+| [Cor de fundo](https://github.com/JeffQCD/mesa-framboesa/commit/bbdd4bca129) | Programas podem preencher a tela com uma cor fora da faixa válida. Em alguns formatos de imagem a GPU a guardava assim, e o que era misturado por cima saía com a cor errada |
 | [Dados de vértice sem uso](https://github.com/JeffQCD/mesa-framboesa/commit/d1c1169acd4) | Quando o programa mandava, em cada vértice, dados que o desenho não usava, partes dos modelos 3D podiam sumir e, em alguns casos, a GPU travava |
 | [Recorte no geometry shader](https://github.com/JeffQCD/mesa-framboesa/commit/9d3d06fa55c) | Em programas que cortam objetos por um plano (`gl_ClipDistance`) no geometry shader, uma etapa que cria ou muda formas na GPU, o corte era ignorado |
 | [Imagens lineares, conteúdo](https://github.com/JeffQCD/mesa-framboesa/commit/05930204d71) | O programa podia ver uma versão antiga de uma imagem que tinha acabado de mudar (imagens no formato linear) |

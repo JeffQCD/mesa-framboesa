@@ -12,7 +12,7 @@ favours a particular program.
 
 ## What is different
 
-Nineteen patches on top of upstream Mesa [`c2d46a57663`](https://gitlab.freedesktop.org/mesa/mesa/-/commit/c2d46a57663).
+Twenty patches on top of upstream Mesa [`c2d46a57663`](https://gitlab.freedesktop.org/mesa/mesa/-/commit/c2d46a57663).
 
 **Faster**
 
@@ -36,6 +36,7 @@ Nineteen patches on top of upstream Mesa [`c2d46a57663`](https://gitlab.freedesk
 | [Depth clipping](https://github.com/JeffQCD/mesa-framboesa/commit/aaeada8b4a0) | Holes in what is drawn exactly at the far plane, such as a game's sky |
 | [Depth clipping, inverted range](https://github.com/JeffQCD/mesa-framboesa/commit/781a178e02a) | The same holes in programs that store depth the other way around, with the nearest objects at the highest value |
 | [Narrow depth ranges](https://github.com/JeffQCD/mesa-framboesa/commit/37ce35838bc) | Programs can reserve a very thin slice of the depth buffer for some objects. If that slice was at one of the ends, the objects could disappear |
+| [Background colour](https://github.com/JeffQCD/mesa-framboesa/commit/bbdd4bca129) | Programs can fill the screen with a colour outside the valid range. In some picture formats the GPU kept it that way, and whatever was blended on top came out with the wrong colour |
 | [Unused vertex data](https://github.com/JeffQCD/mesa-framboesa/commit/d1c1169acd4) | When a program sent data for each vertex that the drawing did not use, parts of 3D models could go missing, and in some cases the GPU hung |
 | [Clipping in geometry shaders](https://github.com/JeffQCD/mesa-framboesa/commit/9d3d06fa55c) | Programs that cut objects along a plane (`gl_ClipDistance`) from a geometry shader, a step that creates or changes shapes on the GPU, had the cut ignored |
 | [Linear images, contents](https://github.com/JeffQCD/mesa-framboesa/commit/05930204d71) | A program could see an old version of a picture it had just changed (images in linear layout) |
