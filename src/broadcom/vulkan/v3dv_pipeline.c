@@ -1525,6 +1525,23 @@ enable_line_smooth(struct v3dv_pipeline *pipeline,
    }
 }
 
+/* Formats that use V3D_INTERNAL_TYPE_8 for the tile buffer. sRGB formats are
+ * not included because they use 16F.
+ */
+static bool
+format_is_tlb_unorm8(const struct util_format_description *desc)
+{
+   if (!desc->is_unorm || desc->colorspace != UTIL_FORMAT_COLORSPACE_RGB)
+      return false;
+
+   for (uint32_t i = 0; i < desc->nr_channels; i++) {
+      if (desc->channel[i].size > 8)
+         return false;
+   }
+
+   return true;
+}
+
 static void
 v3d_fs_key_set_color_attachment(struct v3d_fs_key *key,
                                 const struct v3dv_pipeline_stage *p_stage,
@@ -1583,6 +1600,8 @@ v3d_fs_key_set_color_attachment(struct v3d_fs_key *key,
    }
    if (desc->is_snorm)
            key->snorm |= 1 << index;
+   if (format_is_tlb_unorm8(desc))
+      key->tlb_unorm8 |= 1 << index;
 
    if (util_format_is_pure_uint(fb_pipe_format))
       key->f32_color_rb |= 1 << index;
@@ -3190,6 +3209,9 @@ pipeline_populate_graphics_key(struct v3dv_pipeline *pipeline,
 
       if (desc->is_snorm)
          key->snorm |= 1 << i;
+
+      if (format_is_tlb_unorm8(desc))
+         key->tlb_unorm8 |= 1 << i;
 
       if (util_format_is_pure_uint(fb_pipe_format))
          key->f32_color_rb |= 1 << i;

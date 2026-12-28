@@ -67,6 +67,7 @@ struct v3dv_pipeline_key {
    uint8_t f32_color_rb;
    uint8_t norm_16;
    uint8_t snorm;
+   uint8_t tlb_unorm8;
    uint32_t va_swap_rb_mask;
    bool has_multiview;
    bool line_smooth;

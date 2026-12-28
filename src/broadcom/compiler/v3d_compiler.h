@@ -397,6 +397,11 @@ struct v3d_fs_key {
         uint8_t norm_16;
         /* Mask of which render targets need to be written as snorms. */
         uint8_t snorm;
+        /* Mask of which render targets are stored as 8-bit unorms in the tile
+         * buffer, so the hardware clamps the colors to [0, 1] when they are
+         * written, before blending.
+         */
+        uint8_t tlb_unorm8;
 
         uint8_t ucp_enables;
 

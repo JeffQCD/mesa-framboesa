@@ -1287,6 +1287,110 @@ v3d_nir_lower_16bit_norm(nir_shader *s, struct v3d_compile *c)
         return nir_shader_intrinsics_pass(s, lower_16bit_norm, nir_metadata_control_flow, c);
 }
 
+static bool
+is_only_used_by(nir_def *def, nir_instr *instr)
+{
+        nir_foreach_use_including_if(src, def) {
+                if (nir_src_is_if(src) || nir_src_use_instr(src) != instr)
+                        return false;
+        }
+
+        return true;
+}
+
+/* If the scalar is the result of 'op' with the constant 'imm' and nothing but
+ * 'user' reads it, returns the other operand.
+ */
+static bool
+match_clamp_op(nir_scalar s, nir_op op, float imm, nir_instr *user,
+               nir_scalar *other)
+{
+        if (!nir_scalar_is_alu(s) || nir_scalar_alu_op(s) != op ||
+            s.def->bit_size != 32 || !is_only_used_by(s.def, user))
+                return false;
+
+        for (int i = 0; i < 2; i++) {
+                nir_scalar src = nir_scalar_chase_alu_src(s, i);
+                if (nir_scalar_is_const(src) &&
+                    nir_scalar_as_float(src) == imm) {
+                        *other = nir_scalar_chase_alu_src(s, 1 - i);
+                        return true;
+                }
+        }
+
+        return false;
+}
+
+static bool
+opt_tlb_color_clamp(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+{
+        if (intr->intrinsic != nir_intrinsic_store_output)
+                return false;
+
+        struct v3d_compile *c = data;
+
+        nir_io_semantics sem = nir_intrinsic_io_semantics(intr);
+        if (sem.location < FRAG_RESULT_DATA0 || sem.dual_source_blend_index)
+                return false;
+
+        unsigned rt = sem.location - FRAG_RESULT_DATA0;
+        if (!(c->fs_key->tlb_unorm8 & (1 << rt)))
+                return false;
+
+        nir_def *color = intr->src[0].ssa;
+        nir_instr *color_instr = nir_def_instr(color);
+        nir_scalar comps[NIR_MAX_VEC_COMPONENTS];
+        bool progress = false;
+
+        for (unsigned i = 0; i < color->num_components; i++) {
+                comps[i] = nir_scalar_resolved(color, i);
+
+                /* The alpha of the first render target is also used to
+                 * compute the coverage.
+                 */
+                if (c->fs_key->sample_alpha_to_coverage && rt == 0 &&
+                    nir_intrinsic_component(intr) + i == 3)
+                        continue;
+
+                nir_instr *user = comps[i].def == color ?
+                        &intr->instr : color_instr;
+
+                /* NaN is written as 0 in both cases, which is only right if
+                 * the max with 0 is done first.
+                 */
+                nir_scalar max, value;
+                if (match_clamp_op(comps[i], nir_op_fmin, 1.0f, user, &max) &&
+                    match_clamp_op(max, nir_op_fmax, 0.0f,
+                                   nir_def_instr(comps[i].def), &value)) {
+                        comps[i] = value;
+                        progress = true;
+                }
+        }
+
+        if (!progress)
+                return false;
+
+        b->cursor = nir_before_instr(&intr->instr);
+        nir_src_rewrite(&intr->src[0],
+                        nir_vec_scalars(b, comps, color->num_components));
+
+        return true;
+}
+
+/* Removes the clamp to [0, 1] of the colors written to render targets where
+ * the hardware already does it.
+ */
+static bool
+v3d_nir_opt_tlb_color_clamp(nir_shader *s, struct v3d_compile *c)
+{
+        /* Since V3D 7.1 saturating is just an input modifier. */
+        if (c->devinfo->ver >= 71 || !c->fs_key->tlb_unorm8)
+                return false;
+
+        return nir_shader_intrinsics_pass(s, opt_tlb_color_clamp,
+                                          nir_metadata_control_flow, c);
+}
+
 static void
 v3d_nir_lower_fs_early(struct v3d_compile *c)
 {
@@ -2109,6 +2213,10 @@ v3d_attempt_compile(struct v3d_compile *c)
         NIR_PASS(_, c->s, nir_lower_bit_size, lower_bit_size_cb, c);
 
         v3d_optimize_nir(c, c->s);
+
+        /* Needs fsat to be lowered to fmin/fmax. */
+        if (c->s->info.stage == MESA_SHADER_FRAGMENT)
+                NIR_PASS(_, c->s, v3d_nir_opt_tlb_color_clamp, c);
 
         /* Done after the last v3d_optimize_nir so that
          * nir_opt_load_store_vectorize sees imul rather than umul24.
