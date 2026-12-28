@@ -1245,6 +1245,62 @@ add_output(struct v3d_compile *c,
                 v3d_slot_from_slot_and_component(slot, swizzle);
 }
 
+static struct nir_alu_instr *
+ntq_get_alu_parent(nir_src src);
+
+/* If the value has any other use, its instruction has to stay, and testing its
+ * sources again would only make them live longer.
+ */
+static bool
+ntq_only_compared_to_zero(nir_def *def)
+{
+        nir_foreach_use_including_if(src, def) {
+                if (nir_src_is_if(src))
+                        return false;
+
+                nir_instr *user = nir_src_use_instr(src);
+                if (user->type != nir_instr_type_alu)
+                        return false;
+
+                nir_alu_instr *alu = nir_instr_as_alu(user);
+                if ((alu->op != nir_op_ieq32 && alu->op != nir_op_ine32) ||
+                    !nir_src_is_const(alu->src[1].src) ||
+                    nir_alu_src_as_uint(alu->src[1]) != 0) {
+                        return false;
+                }
+        }
+
+        return true;
+}
+
+/* Sets the Z flag for "src0 == src1". When testing bits, "(a & b) == 0", the
+ * AND can set the flag itself, and the original one is left unused.
+ */
+static void
+ntq_emit_ieq_flags(struct v3d_compile *c, nir_alu_instr *compare_instr,
+                   struct qreg src0, struct qreg src1)
+{
+        struct qreg nop = vir_nop_reg();
+
+        if (nir_src_is_const(compare_instr->src[1].src) &&
+            nir_alu_src_as_uint(compare_instr->src[1]) == 0) {
+                nir_alu_instr *parent =
+                        ntq_get_alu_parent(compare_instr->src[0].src);
+                if (parent && parent->op == nir_op_iand &&
+                    parent->def.num_components == 1 &&
+                    parent->def.bit_size == 32 &&
+                    ntq_only_compared_to_zero(&parent->def)) {
+                        vir_set_pf(c, vir_AND_dest(c, nop,
+                                                   ntq_get_alu_src(c, parent, 0),
+                                                   ntq_get_alu_src(c, parent, 1)),
+                                   V3D_QPU_PF_PUSHZ);
+                        return;
+                }
+        }
+
+        vir_set_pf(c, vir_XOR_dest(c, nop, src0, src1), V3D_QPU_PF_PUSHZ);
+}
+
 /**
  * If compare_instr is a valid comparison instruction, emits the
  * compare_instr's comparison and returns the sel_instr's return value based
@@ -1268,7 +1324,7 @@ ntq_emit_comparison(struct v3d_compile *c,
                 vir_set_pf(c, vir_FCMP_dest(c, nop, src0, src1), V3D_QPU_PF_PUSHZ);
                 break;
         case nir_op_ieq32:
-                vir_set_pf(c, vir_XOR_dest(c, nop, src0, src1), V3D_QPU_PF_PUSHZ);
+                ntq_emit_ieq_flags(c, compare_instr, src0, src1);
                 break;
 
         case nir_op_fneu32:
@@ -1277,7 +1333,7 @@ ntq_emit_comparison(struct v3d_compile *c,
                 cond_invert = true;
                 break;
         case nir_op_ine32:
-                vir_set_pf(c, vir_XOR_dest(c, nop, src0, src1), V3D_QPU_PF_PUSHZ);
+                ntq_emit_ieq_flags(c, compare_instr, src0, src1);
                 cond_invert = true;
                 break;
 
