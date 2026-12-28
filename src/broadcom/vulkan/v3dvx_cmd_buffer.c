@@ -1773,11 +1773,18 @@ v3dX(cmd_buffer_emit_blend)(struct v3dv_cmd_buffer *cmd_buffer)
       const struct vk_dynamic_graphics_state *dyn =
          &cmd_buffer->vk.dynamic_graphics_state;
 
+      float constants[4];
+      for (int i = 0; i < 4; i++) {
+         constants[i] = pipeline->blend.clamp_color_constants ?
+                        SATURATE(dyn->cb.blend_constants[i]) :
+                        dyn->cb.blend_constants[i];
+      }
+
       cl_emit(&job->bcl, BLEND_CONSTANT_COLOR, color) {
-         color.red_f16 = _mesa_float_to_half(dyn->cb.blend_constants[0]);
-         color.green_f16 = _mesa_float_to_half(dyn->cb.blend_constants[1]);
-         color.blue_f16 = _mesa_float_to_half(dyn->cb.blend_constants[2]);
-         color.alpha_f16 = _mesa_float_to_half(dyn->cb.blend_constants[3]);
+         color.red_f16 = _mesa_float_to_half(constants[0]);
+         color.green_f16 = _mesa_float_to_half(constants[1]);
+         color.blue_f16 = _mesa_float_to_half(constants[2]);
+         color.alpha_f16 = _mesa_float_to_half(constants[3]);
       }
    }
 

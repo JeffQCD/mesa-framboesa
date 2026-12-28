@@ -94,6 +94,7 @@ pack_blend(struct v3dv_pipeline *pipeline,
 
    assert(ri->color_attachment_count == cb->attachment_count);
    pipeline->blend.needs_color_constants = false;
+   pipeline->blend.clamp_color_constants = true;
    uint32_t color_write_masks = 0;
 
    bool needs_dual_src = false;
@@ -130,28 +131,41 @@ pack_blend(struct v3dv_pipeline *pipeline,
       uint8_t rt_mask = 1 << i;
       pipeline->blend.enables |= rt_mask;
 
+      bool rt_needs_constants = false;
+
       v3dvx_pack(pipeline->blend.cfg[i], BLEND_CFG, config) {
          config.render_target_mask = rt_mask;
 
          config.color_blend_mode = b_state->color_blend_op;
          config.color_blend_dst_factor =
             blend_factor(b_state->dst_color_blend_factor, dst_alpha_one,
-                         &pipeline->blend.needs_color_constants,
+                         &rt_needs_constants,
                          &needs_dual_src);
          config.color_blend_src_factor =
             blend_factor(b_state->src_color_blend_factor, dst_alpha_one,
-                         &pipeline->blend.needs_color_constants,
+                         &rt_needs_constants,
                          &needs_dual_src);
 
          config.alpha_blend_mode = b_state->alpha_blend_op;
          config.alpha_blend_dst_factor =
             blend_factor(b_state->dst_alpha_blend_factor, dst_alpha_one,
-                         &pipeline->blend.needs_color_constants,
+                         &rt_needs_constants,
                          &needs_dual_src);
          config.alpha_blend_src_factor =
             blend_factor(b_state->src_alpha_blend_factor, dst_alpha_one,
-                         &pipeline->blend.needs_color_constants,
+                         &rt_needs_constants,
                          &needs_dual_src);
+      }
+
+      /* The hardware doesn't clamp the constants for unorm formats that are
+       * stored as floats in the tile buffer (sRGB8 and RGB10A2). There is only
+       * one set of constants for all the render targets, so we can't clamp them
+       * if any float render target uses them.
+       */
+      if (rt_needs_constants) {
+         pipeline->blend.needs_color_constants = true;
+         if (vk_format_is_float(vk_format))
+            pipeline->blend.clamp_color_constants = false;
       }
    }
 

@@ -425,6 +425,10 @@ struct v3dv_pipeline {
        * color constants.
        */
       bool needs_color_constants;
+      /* Flag indicating whether the color constants need to be clamped to
+       * [0, 1].
+       */
+      bool clamp_color_constants;
       /* Mask with enabled color channels for each RT (4 bits per RT) */
       uint32_t color_write_masks;
    } blend;
