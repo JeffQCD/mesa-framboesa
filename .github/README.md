@@ -12,7 +12,7 @@ favours a particular program.
 
 ## What is different
 
-Twenty-four patches on top of upstream Mesa [`c2d46a57663`](https://gitlab.freedesktop.org/mesa/mesa/-/commit/c2d46a57663).
+Twenty-six patches on top of upstream Mesa [`c2d46a57663`](https://gitlab.freedesktop.org/mesa/mesa/-/commit/c2d46a57663).
 
 **Faster**
 
@@ -28,6 +28,7 @@ Twenty-four patches on top of upstream Mesa [`c2d46a57663`](https://gitlab.freed
 | [Colour limits](https://github.com/JeffQCD/mesa-framboesa/commit/00f5f066fe8) | Many shaders end by making sure that the colour is within the valid range. For the most common picture formats the GPU already does that by itself, so the extra step is now left out |
 | [Option checks](https://github.com/JeffQCD/mesa-framboesa/commit/071f9653192) | A single shader often serves many kinds of material and checks, for each point, which options are on. Each of those checks took the GPU two steps. Now it takes one |
 | [Colours nobody sees](https://github.com/JeffQCD/mesa-framboesa/commit/c3e86855a8d) | To mark shadows or work out what is in front, programs often draw objects with colour turned off. The GPU still worked out the colour of each point and then threw it away. Now it skips that work |
+| [Memory protection](https://github.com/JeffQCD/mesa-framboesa/commit/666076ffe55) | Programs can ask the driver to stop reads outside their own data. The GPU repeated that check for every point of the picture. When the place being read is always the same, the CPU now checks it once per draw, which makes the shaders of those programs a good deal shorter |
 
 **Fixed**
 
