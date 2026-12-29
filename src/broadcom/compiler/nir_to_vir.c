@@ -2181,7 +2181,8 @@ vir_emit_tlb_color_write(struct v3d_compile *c, unsigned rt,
                         b = color[0];
                 }
 
-                if (c->fs_key->sample_alpha_to_one)
+                if (c->fs_key->sample_alpha_to_one &&
+                    !v3d_fs_needs_alpha_lowering(c->fs_key))
                         a = vir_uniform_f(c, 1.0);
 
                 if (c->fs_key->f32_color_rb & (1 << rt)) {
@@ -2233,7 +2234,7 @@ emit_frag_end(struct v3d_compile *c)
                         has_any_tlb_color_write = true;
         }
 
-        if (!c->fs_key->software_blend &&
+        if (!v3d_fs_needs_alpha_lowering(c->fs_key) &&
             c->fs_key->sample_alpha_to_coverage && c->output_color_var[0]) {
                 struct nir_variable *var = c->output_color_var[0];
                 struct qreg *color = &c->outputs[var->data.driver_location * 4];
@@ -4707,9 +4708,9 @@ ntq_emit_intrinsic(struct v3d_compile *c, nir_intrinsic_instr *instr)
                 break;
 
 
-        /* We only use this if alpha to coverage is enabled when using
-         * software blending. In Vulkan, alpha to coverage also applies to
-         * single-sampled rasterization, so this can be used without MSAA.
+        /* We only use this if alpha to coverage is lowered in NIR. In Vulkan,
+         * alpha to coverage also applies to single-sampled rasterization, so
+         * this can be used without MSAA.
          */
         case nir_intrinsic_alpha_to_coverage:
                 ntq_store_def(c, &instr->def, 0,

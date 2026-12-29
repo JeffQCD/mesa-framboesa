@@ -456,6 +456,18 @@ struct v3d_fs_key {
         bool has_gs;
 };
 
+/* Alpha to coverage and alpha to one use the alpha written by the shader, so
+ * they have to be lowered in NIR when we also lower there anything that
+ * changes the color: blending, logic ops or the conversion to 16-bit norm.
+ */
+static inline bool
+v3d_fs_needs_alpha_lowering(const struct v3d_fs_key *key)
+{
+        return key->software_blend ||
+               key->logicop_func != PIPE_LOGICOP_COPY ||
+               key->norm_16;
+}
+
 struct v3d_gs_key {
         struct v3d_key base;
 

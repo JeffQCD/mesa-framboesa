@@ -1412,7 +1412,7 @@ remove_unused_color_write(nir_builder *b, nir_intrinsic_instr *intr, void *data)
          * coverage.
          */
         if (rt == 0 && c->fs_key->sample_alpha_to_coverage &&
-            !c->fs_key->software_blend) {
+            !v3d_fs_needs_alpha_lowering(c->fs_key)) {
                 return false;
         }
 
@@ -1440,7 +1440,7 @@ v3d_nir_lower_fs_early(struct v3d_compile *c)
                 nir_shader_gather_info(c->s, nir_shader_get_entrypoint(c->s));
         }
 
-        if (c->fs_key->software_blend) {
+        if (v3d_fs_needs_alpha_lowering(c->fs_key)) {
                 if (c->fs_key->sample_alpha_to_coverage) {
                         NIR_PASS(_, c->s, nir_lower_alpha_to_coverage,
                                  true, NULL);
@@ -1448,9 +1448,10 @@ v3d_nir_lower_fs_early(struct v3d_compile *c)
 
                 if (c->fs_key->sample_alpha_to_one)
                         NIR_PASS(_, c->s, nir_lower_alpha_to_one);
-
-                NIR_PASS(_, c->s, v3d_nir_lower_blend, c);
         }
+
+        if (c->fs_key->software_blend)
+                NIR_PASS(_, c->s, v3d_nir_lower_blend, c);
 
         NIR_PASS(_, c->s, v3d_nir_remove_unused_color_writes, c);
 
