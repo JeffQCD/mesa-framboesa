@@ -12,7 +12,7 @@ favours a particular program.
 
 ## What is different
 
-Twenty-six patches on top of upstream Mesa [`c2d46a57663`](https://gitlab.freedesktop.org/mesa/mesa/-/commit/c2d46a57663).
+Twenty-seven patches on top of upstream Mesa [`c2d46a57663`](https://gitlab.freedesktop.org/mesa/mesa/-/commit/c2d46a57663).
 
 **Faster**
 
@@ -43,6 +43,7 @@ Twenty-six patches on top of upstream Mesa [`c2d46a57663`](https://gitlab.freede
 | [Narrow depth ranges](https://github.com/JeffQCD/mesa-framboesa/commit/37ce35838bc) | Programs can reserve a very thin slice of the depth buffer for some objects. If that slice was at one of the ends, the objects could disappear |
 | [Background colour](https://github.com/JeffQCD/mesa-framboesa/commit/bbdd4bca129) | Programs can fill the screen with a colour outside the valid range. In some picture formats the GPU kept it that way, and whatever was blended on top came out with the wrong colour |
 | [Blend constant](https://github.com/JeffQCD/mesa-framboesa/commit/5b6b512b674) | Programs can blend what they draw using a fixed colour of their choice. If that colour was outside the valid range, some picture formats came out with the wrong colour |
+| [Soft edges on cut-outs](https://github.com/JeffQCD/mesa-framboesa/commit/0538a9028fe) | Programs can use the transparency of leaves and fences to smooth their edges (`alphaToCoverage`). In picture formats with 16 bits per channel, or together with bitwise colour operations, objects drawn this way could come out wrong or disappear completely |
 | [Unused vertex data](https://github.com/JeffQCD/mesa-framboesa/commit/d1c1169acd4) | When a program sent data for each vertex that the drawing did not use, parts of 3D models could go missing, and in some cases the GPU hung |
 | [Clipping in geometry shaders](https://github.com/JeffQCD/mesa-framboesa/commit/9d3d06fa55c) | Programs that cut objects along a plane (`gl_ClipDistance`) from a geometry shader, a step that creates or changes shapes on the GPU, had the cut ignored |
 | [Linear images, contents](https://github.com/JeffQCD/mesa-framboesa/commit/05930204d71) | A program could see an old version of a picture it had just changed (images in linear layout) |
