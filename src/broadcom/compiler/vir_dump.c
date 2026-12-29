@@ -110,6 +110,12 @@ vir_dump_uniform(enum quniform_contents contents,
                                        v3d_unit_data_get_offset(data));
                 break;
 
+        case QUNIFORM_UBO_ADDR_ROBUST:
+                return ralloc_asprintf(NULL, "robust_ubo[%d]+0x%x",
+                                       v3d_unit_data_get_unit(data),
+                                       v3d_unit_data_get_offset(data));
+                break;
+
         case QUNIFORM_SSBO_OFFSET:
                 return ralloc_asprintf(NULL, "ssbo[%d]", data);
                 break;

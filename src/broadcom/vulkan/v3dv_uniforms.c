@@ -225,6 +225,10 @@ write_ubo_ssbo_uniforms(struct v3dv_cmd_buffer *cmd_buffer,
                         uint32_t data,
                         struct bo_list *bos)
 {
+   const bool robust = content == QUNIFORM_UBO_ADDR_ROBUST;
+   if (robust)
+      content = QUNIFORM_UBO_ADDR;
+
    struct v3dv_descriptor_state *descriptor_state =
       v3dv_cmd_buffer_get_descriptor_state(cmd_buffer, pipeline);
 
@@ -293,6 +297,15 @@ write_ubo_ssbo_uniforms(struct v3dv_cmd_buffer *cmd_buffer,
        * instead of an external buffer.
        */
       assert(descriptor);
+
+      /* The compiler leaves the bounds check of loads with a constant offset
+       * to us. The loads that follow in the same sequence can go past the
+       * range, but not past the padding of the buffer (see
+       * get_buffer_memory_requirements()).
+       */
+      STATIC_ASSERT(MAX_ROBUST_UNIFA_SEQUENCE_SIZE <= V3D_TFU_READAHEAD_SIZE);
+      if (robust && offset >= descriptor->range)
+         offset = 0;
 
       if (content == QUNIFORM_GET_SSBO_SIZE ||
           content == QUNIFORM_GET_UBO_SIZE) {
@@ -550,6 +563,7 @@ v3dv_write_uniforms_wg_offsets(struct v3dv_cmd_buffer *cmd_buffer,
 
       case QUNIFORM_SSBO_OFFSET:
       case QUNIFORM_UBO_ADDR:
+      case QUNIFORM_UBO_ADDR_ROBUST:
       case QUNIFORM_GET_SSBO_SIZE:
       case QUNIFORM_GET_UBO_SIZE:
          write_ubo_ssbo_uniforms(cmd_buffer, pipeline, variant->stage, &uniforms,

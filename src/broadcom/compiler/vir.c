@@ -2032,14 +2032,38 @@ v3d_nir_lower_subgroup_intrinsics(nir_shader *s, struct v3d_compile *c)
         return progress;
 }
 
+/* With a constant buffer index and a constant offset, the driver can do the
+ * bounds check when it writes the address of the load to the uniform stream
+ * (see QUNIFORM_UBO_ADDR_ROBUST), so the shader doesn't need to do it.
+ */
+static bool
+ubo_load_has_driver_bounds_check(const struct v3d_compile *c,
+                                 const nir_intrinsic_instr *intr)
+{
+        if (!nir_src_is_const(intr->src[0]) || !nir_src_is_const(intr->src[1]))
+                return false;
+
+        /* Inline uniform buffers don't have padding at the end */
+        const uint32_t index = nir_src_as_uint(intr->src[0]);
+        if (c->compiler->max_inline_uniform_buffers > 0 &&
+            index < c->compiler->max_inline_uniform_buffers) {
+                return false;
+        }
+
+        /* Both must fit in v3d_unit_data_create(), with the index plus 1 */
+        return index < 0xff && nir_src_as_uint(intr->src[1]) < (1 << 24);
+}
+
 static bool
 should_lower_robustness(const nir_intrinsic_instr *intr, const void *data)
 {
-        const struct v3d_key *key = data;
+        const struct v3d_compile *c = data;
+        const struct v3d_key *key = c->key;
 
         switch (intr->intrinsic) {
         case nir_intrinsic_load_ubo:
-                return key->robust_uniform_access;
+                return key->robust_uniform_access &&
+                       !ubo_load_has_driver_bounds_check(c, intr);
 
         case nir_intrinsic_load_ssbo:
         case nir_intrinsic_store_ssbo:
@@ -2207,7 +2231,7 @@ v3d_attempt_compile(struct v3d_compile *c)
                 NIR_PASS(_, c->s, nir_opt_constant_folding);
 
                 NIR_PASS(_, c->s, nir_lower_robust_access,
-                         should_lower_robustness, c->key);
+                         should_lower_robustness, c);
                 c->robust_access_lowered = true;
         }
 

@@ -68,6 +68,14 @@
  */
 #define MAX_UNIFA_SKIP_DISTANCE 16
 
+/**
+ * Maximum size in bytes of a sequence of constant UBO loads that share a unifa
+ * write when robust access is enabled. The driver only checks that the start of
+ * the sequence is in bounds, so the rest of it (and the 4 bytes that ldunifa
+ * prefetches) must fit in the padding that it adds at the end of every buffer.
+ */
+#define MAX_ROBUST_UNIFA_SEQUENCE_SIZE 64
+
 struct nir_builder;
 
 struct v3d_fs_inputs {
@@ -224,6 +232,11 @@ enum quniform_contents {
         QUNIFORM_TEXTURE_SAMPLES,
 
         QUNIFORM_UBO_ADDR,
+
+        /* Same as QUNIFORM_UBO_ADDR, but the driver replaces an offset that is
+         * out of bounds with 0.
+         */
+        QUNIFORM_UBO_ADDR_ROBUST,
 
         QUNIFORM_TEXRECT_SCALE_X,
         QUNIFORM_TEXRECT_SCALE_Y,
@@ -773,6 +786,7 @@ struct v3d_compile {
         struct qblock *current_unifa_block;
         int32_t current_unifa_index;
         uint32_t current_unifa_offset;
+        uint32_t current_unifa_start;
         bool current_unifa_is_ubo;
 
         /* State for whether we're executing on each channel currently.  0 if

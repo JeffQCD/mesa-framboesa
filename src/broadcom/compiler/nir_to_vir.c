@@ -3768,13 +3768,26 @@ ntq_emit_load_unifa(struct v3d_compile *c, nir_intrinsic_instr *instr)
          */
         bool skip_unifa = false;
         uint32_t ldunifa_skips = 0;
+
+        /* The bounds check of these is done by the driver, only for the start
+         * of the sequence, so we need to limit how far a sequence can go.
+         */
+        const bool is_robust_ubo = is_ubo && !is_address && !dynamic_src &&
+                                   c->key->robust_uniform_access;
+        const uint32_t load_end = const_offset +
+                align((value_skips + nir_intrinsic_dest_components(instr)) *
+                      (bit_size / 8), 4);
+
         if (dynamic_src) {
                 c->current_unifa_block = NULL;
         } else if (c->cur_block == c->current_unifa_block &&
                    c->current_unifa_is_ubo == !is_ssbo &&
                    c->current_unifa_index == index &&
                    c->current_unifa_offset <= const_offset &&
-                   c->current_unifa_offset + max_unifa_skip_dist >= const_offset) {
+                   c->current_unifa_offset + max_unifa_skip_dist >= const_offset &&
+                   (!is_robust_ubo ||
+                    load_end - c->current_unifa_start <=
+                    MAX_ROBUST_UNIFA_SEQUENCE_SIZE)) {
                 skip_unifa = true;
                 ldunifa_skips = (const_offset - c->current_unifa_offset) / 4;
         } else {
@@ -3782,6 +3795,9 @@ ntq_emit_load_unifa(struct v3d_compile *c, nir_intrinsic_instr *instr)
                 c->current_unifa_is_ubo = !is_ssbo;
                 c->current_unifa_index = index;
                 c->current_unifa_offset = const_offset;
+                c->current_unifa_start = const_offset;
+                assert(!is_robust_ubo || load_end - const_offset <=
+                       MAX_ROBUST_UNIFA_SEQUENCE_SIZE);
         }
 
         if (!skip_unifa && is_address) {
@@ -3801,7 +3817,9 @@ ntq_emit_load_unifa(struct v3d_compile *c, nir_intrinsic_instr *instr)
                 struct qinst *prev_inst =
                         (struct qinst *)c->cur_block->instructions.prev;
                 struct qreg base_offset = !is_ssbo ?
-                        vir_uniform(c, QUNIFORM_UBO_ADDR,
+                        vir_uniform(c, is_robust_ubo ?
+                                       QUNIFORM_UBO_ADDR_ROBUST :
+                                       QUNIFORM_UBO_ADDR,
                                     v3d_unit_data_create(index, const_offset)) :
                         vir_uniform(c, QUNIFORM_SSBO_OFFSET, index);
 
