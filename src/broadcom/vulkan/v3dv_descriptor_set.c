@@ -622,9 +622,9 @@ v3dv_ResetDescriptorPool(VkDevice _device,
       }
    } else {
       /* We clean-up the host memory, so when allocating a new set from the
-       * pool, it is already 0
+       * pool, it is already 0. The memory that we haven't used still is.
        */
-      uint32_t host_size = pool->host_memory_end - pool->host_memory_base;
+      uint32_t host_size = pool->host_memory_ptr - pool->host_memory_base;
       memset(pool->host_memory_base, 0, host_size);
    }
 
