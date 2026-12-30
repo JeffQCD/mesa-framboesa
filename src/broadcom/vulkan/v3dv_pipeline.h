@@ -53,6 +53,14 @@ struct v3dv_pipeline_key {
    uint8_t cbufs;
    uint8_t tlb_input_attachment_location[MAX_INPUT_ATTACHMENTS];
    struct {
+      uint8_t color_input[V3D_MAX_DRAW_BUFFERS];
+      uint8_t color_output[V3D_MAX_DRAW_BUFFERS];
+      uint8_t depth_input;
+      uint8_t stencil_input;
+   } local_read;
+   /* Channels that the format of each color input attachment has */
+   uint8_t tlb_input_channels[V3D_MAX_DRAW_BUFFERS];
+   struct {
       enum pipe_format format;
       uint8_t swizzle[4];
    } color_fmt[V3D_MAX_DRAW_BUFFERS];

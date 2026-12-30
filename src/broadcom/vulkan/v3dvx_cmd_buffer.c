@@ -284,17 +284,6 @@ check_unused_zs(const struct v3dv_cmd_buffer_state *state,
    if (job->uses_zs)
       return;
 
-   /* Input attachments may read depth/stencil from the tile buffer. The job
-    * may include more than one subpass if we merged them.
-    */
-   for (uint32_t i = job->first_subpass; i <= state->subpass_idx; i++) {
-      const struct v3dv_subpass *s = &pass->subpasses[i];
-      for (uint32_t j = 0; j < MIN2(s->input_count, MAX_INPUT_ATTACHMENTS); j++) {
-         if (s->tlb_input_attachment_location[j] == FRAG_RESULT_DEPTH)
-            return;
-      }
-   }
-
    *skip_load = true;
 }
 

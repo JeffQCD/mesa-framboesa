@@ -297,6 +297,67 @@ lower_intrinsics(nir_shader *s)
                                        nir_metadata_control_flow, NULL);
 }
 
+struct lower_tlb_input_state {
+   /* NULL with dynamic rendering */
+   const struct v3dv_subpass *subpass;
+   const struct vk_input_attachment_location_state *ial;
+   const struct vk_render_pass_state *rendering_info;
+};
+
+static uint32_t
+get_subpass_tlb_input_location(const struct v3dv_subpass *subpass,
+                               uint32_t index)
+{
+   if (index >= subpass->input_count || index >= MAX_INPUT_ATTACHMENTS)
+      return UINT8_MAX;
+
+   /* We map both depth and stencil input attachment reads to
+    * FRAG_RESULT_DEPTH.
+    */
+   return subpass->tlb_input_attachment_location[index];
+}
+
+static uint32_t
+get_dynamic_tlb_input_location(const struct lower_tlb_input_state *state,
+                               const nir_tex_instr *tex,
+                               uint32_t index)
+{
+   const struct vk_input_attachment_location_state *ial = state->ial;
+   const struct vk_render_pass_state *ri = state->rendering_info;
+
+   /* Depth/stencil input attachments don't need an index in the shader if the
+    * application doesn't provide one either.
+    */
+   const bool is_float =
+      nir_alu_type_get_base_type(tex->dest_type) == nir_type_float;
+   if (!tex->input_attachment_index)
+      index = MESA_VK_ATTACHMENT_NO_INDEX;
+
+   if (ial && is_float && ial->depth_att == index &&
+       ri->depth_attachment_format != VK_FORMAT_UNDEFINED) {
+      return FRAG_RESULT_DEPTH;
+   }
+
+   if (ial && !is_float && ial->stencil_att == index &&
+       ri->stencil_attachment_format != VK_FORMAT_UNDEFINED) {
+      return FRAG_RESULT_DEPTH;
+   }
+
+   if (!tex->input_attachment_index) {
+      /* No mapping means that there is no index for depth/stencil */
+      return ial ? UINT8_MAX : FRAG_RESULT_DEPTH;
+   }
+
+   for (uint32_t i = 0; i < ri->color_attachment_count; i++) {
+      if (ri->color_attachment_formats[i] != VK_FORMAT_UNDEFINED &&
+          (ial ? ial->color_map[i] : i) == index) {
+         return FRAG_RESULT_DATA0 + i;
+      }
+   }
+
+   return UINT8_MAX;
+}
+
 static bool
 lower_tlb_input_attachment_instr(nir_builder *b, nir_tex_instr *tex, void *data)
 {
@@ -311,26 +372,37 @@ lower_tlb_input_attachment_instr(nir_builder *b, nir_tex_instr *tex, void *data)
     * this scenario, texture_index is not set at all and the driver
     * needs to figure out the index of the attachments implicitly.
     */
-   /* FIXME: Handle constant texture offsets before lower_tex_src. */
-   if (!tex->input_attachment_index ||
-       nir_tex_instr_src_index(tex, nir_tex_src_texture_offset) >= 0) {
+   if (!tex->input_attachment_index && !tex->input_attachment_depth &&
+       !tex->input_attachment_stencil) {
       return false;
    }
 
-   const struct v3dv_subpass *subpass = data;
-   if (tex->texture_index >= subpass->input_count ||
-       tex->texture_index >= MAX_INPUT_ATTACHMENTS) {
-      return false;
+   const struct lower_tlb_input_state *state = data;
+   uint32_t index = tex->texture_index;
+
+   /* We don't support shaderInputAttachmentArrayDynamicIndexing, so the
+    * offset into an array of input attachments is always constant.
+    */
+   const int offset_src =
+      nir_tex_instr_src_index(tex, nir_tex_src_texture_offset);
+   if (offset_src >= 0) {
+      if (!nir_src_is_const(tex->src[offset_src].src))
+         return false;
+      index += nir_src_as_uint(tex->src[offset_src].src);
    }
 
-   uint32_t location =
-      subpass->tlb_input_attachment_location[tex->texture_index];
+   uint32_t location;
+   if (!state->subpass)
+      location = get_dynamic_tlb_input_location(state, tex, index);
+   else if (tex->input_attachment_index)
+      location = get_subpass_tlb_input_location(state->subpass, index);
+   else
+      location = UINT8_MAX;
+
    if (location == UINT8_MAX)
       return false;
 
-   /* We map both depth and stencil input attachment reads to FRAG_RESULT_DEPTH.
-    * Use the result type to tell whether we want DEPTH or STENCIL.
-    */
+   /* Use the result type to tell whether we want DEPTH or STENCIL. */
    if (location == FRAG_RESULT_DEPTH &&
        nir_alu_type_get_base_type(tex->dest_type) != nir_type_float) {
       location = FRAG_RESULT_STENCIL;
@@ -350,15 +422,151 @@ lower_tlb_input_attachment_instr(nir_builder *b, nir_tex_instr *tex, void *data)
                                            .num_slots = 1,
                                          });
 
+   /* The tile buffer keeps whatever the shader wrote to the channels that the
+    * format doesn't have.
+    */
+   if (location >= FRAG_RESULT_DATA0) {
+      const struct util_format_description *desc =
+         vk_format_description(state->rendering_info->color_attachment_formats[
+                                  location - FRAG_RESULT_DATA0]);
+      const bool is_float =
+         nir_alu_type_get_base_type(tex->dest_type) == nir_type_float;
+      nir_def *comps[NIR_MAX_VEC_COMPONENTS];
+      for (uint32_t i = 0; i < result->num_components; i++) {
+         if (i < 4 && desc->swizzle[i] == PIPE_SWIZZLE_0)
+            comps[i] = nir_imm_zero(b, 1, result->bit_size);
+         else if (i < 4 && desc->swizzle[i] == PIPE_SWIZZLE_1)
+            comps[i] = is_float ? nir_imm_floatN_t(b, 1.0, result->bit_size) :
+                                  nir_imm_intN_t(b, 1, result->bit_size);
+         else
+            comps[i] = nir_channel(b, result, i);
+      }
+      result = nir_vec(b, comps, result->num_components);
+   }
+
    nir_def_replace(&tex->def, result);
    return true;
 }
 
+/* Two pipelines with the same shaders can only share the code that reads color
+ * attachments from the tile buffer if their formats have the same channels.
+ */
+static uint8_t
+get_tlb_input_channels(VkFormat format)
+{
+   const struct util_format_description *desc = vk_format_description(format);
+   uint8_t channels = 0;
+   for (uint32_t i = 0; i < 4; i++) {
+      if (desc->swizzle[i] <= PIPE_SWIZZLE_W)
+         channels |= 1 << i;
+      else if (desc->swizzle[i] == PIPE_SWIZZLE_1)
+         channels |= 1 << (i + 4);
+   }
+   return channels;
+}
+
 static bool
-lower_tlb_input_attachments(nir_shader *nir, struct v3dv_subpass *subpass)
+lower_tlb_input_attachments(nir_shader *nir,
+                            struct lower_tlb_input_state *state)
 {
    return nir_shader_tex_pass(nir, lower_tlb_input_attachment_instr,
-                              nir_metadata_control_flow, subpass);
+                              nir_metadata_control_flow, state);
+}
+
+static uint8_t
+get_color_output_location(const struct vk_color_attachment_location_state *cal,
+                          uint32_t attachment)
+{
+   return cal ? cal->color_map[attachment] : attachment;
+}
+
+/* Returns the color attachment that is written by a fragment shader output, or
+ * -1 if there is none.
+ */
+static int
+get_color_output_attachment(const struct vk_color_attachment_location_state *cal,
+                            const struct vk_render_pass_state *rendering_info,
+                            uint32_t location)
+{
+   for (uint32_t i = 0; i < rendering_info->color_attachment_count; i++) {
+      if (get_color_output_location(cal, i) == location)
+         return i;
+   }
+   return -1;
+}
+
+/* The backend takes the alpha for alpha to coverage from the first render
+ * target, but it has to come from output location 0.
+ */
+static bool
+needs_early_alpha_to_coverage(const struct vk_graphics_pipeline_state *state,
+                              const struct vk_render_pass_state *rendering_info)
+{
+   return state->ms && state->ms->alpha_to_coverage_enable &&
+          rendering_info->color_attachment_count > 0 &&
+          get_color_output_attachment(state->cal, rendering_info, 0) != 0;
+}
+
+struct lower_color_output_state {
+   const struct vk_color_attachment_location_state *cal;
+   const struct vk_render_pass_state *rendering_info;
+};
+
+static bool
+lower_color_output_instr(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+{
+   if (intr->intrinsic != nir_intrinsic_store_output)
+      return false;
+
+   const struct lower_color_output_state *state = data;
+
+   nir_io_semantics sem = nir_intrinsic_io_semantics(intr);
+   if (sem.location < FRAG_RESULT_DATA0)
+      return false;
+
+   const uint32_t location = sem.location - FRAG_RESULT_DATA0;
+   const int attachment =
+      get_color_output_attachment(state->cal, state->rendering_info, location);
+   if (attachment == location)
+      return false;
+
+   if (attachment == -1) {
+      nir_instr_remove(&intr->instr);
+   } else {
+      sem.location = FRAG_RESULT_DATA0 + attachment;
+      nir_intrinsic_set_io_semantics(intr, sem);
+   }
+
+   return true;
+}
+
+/* Applies VkRenderingAttachmentLocationInfo, so that each fragment shader
+ * output has the location of the color attachment that it writes.
+ */
+static bool
+lower_color_outputs(nir_shader *nir, struct lower_color_output_state *state)
+{
+   bool progress =
+      nir_shader_intrinsics_pass(nir, lower_color_output_instr,
+                                 nir_metadata_control_flow, state);
+   if (!progress)
+      return false;
+
+   nir_foreach_shader_out_variable_safe(var, nir) {
+      if (var->data.location < FRAG_RESULT_DATA0)
+         continue;
+
+      const int attachment =
+         get_color_output_attachment(state->cal, state->rendering_info,
+                                     var->data.location - FRAG_RESULT_DATA0);
+      if (attachment == -1)
+         exec_node_remove(&var->node);
+      else
+         var->data.location = FRAG_RESULT_DATA0 + attachment;
+   }
+
+   nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
+   return true;
 }
 
 static void
@@ -1685,7 +1893,9 @@ pipeline_populate_v3d_fs_key(struct v3d_fs_key *key,
       key->msaa = ms_info->rasterization_samples > VK_SAMPLE_COUNT_1_BIT;
 
       /* Unlike GL, Vulkan allows alphaToCoverage without MSAA */
-      key->sample_alpha_to_coverage = ms_info->alpha_to_coverage_enable;
+      key->sample_alpha_to_coverage =
+         ms_info->alpha_to_coverage_enable &&
+         !needs_early_alpha_to_coverage(state, rendering_info);
 
       key->sample_alpha_to_one = ms_info->alpha_to_one_enable;
    }
@@ -3159,6 +3369,17 @@ pipeline_populate_graphics_key(struct v3dv_pipeline *pipeline,
    } else {
       memset(key->tlb_input_attachment_location, UINT8_MAX,
              sizeof(key->tlb_input_attachment_location));
+
+      for (uint32_t i = 0; i < V3D_MAX_DRAW_BUFFERS; i++) {
+         key->local_read.color_input[i] =
+            state->ial ? state->ial->color_map[i] : i;
+         key->local_read.color_output[i] =
+            get_color_output_location(state->cal, i);
+      }
+      key->local_read.depth_input =
+         state->ial ? state->ial->depth_att : MESA_VK_ATTACHMENT_NO_INDEX;
+      key->local_read.stencil_input =
+         state->ial ? state->ial->stencil_att : MESA_VK_ATTACHMENT_NO_INDEX;
    }
 
    struct vk_render_pass_state *ri = &pipeline->rendering_info;
@@ -3170,6 +3391,9 @@ pipeline_populate_graphics_key(struct v3dv_pipeline *pipeline,
          key->cbufs |= 1 << i;
 
       VkFormat fb_format = ri->color_attachment_formats[i];
+      if (pass || device->vk.enabled_features.dynamicRenderingLocalRead)
+         key->tlb_input_channels[i] = get_tlb_input_channels(fb_format);
+
       enum pipe_format fb_pipe_format = vk_format_to_pipe_format(fb_format);
 
       /* If logic operations are enabled then we might emit color reads and we
@@ -3770,13 +3994,28 @@ pipeline_compile_graphics(struct v3dv_pipeline *pipeline,
    }
 
    V3DV_FROM_HANDLE(v3dv_render_pass, pass, pCreateInfo->renderPass);
-   if (pass) {
-      struct v3dv_subpass *subpass = &pass->subpasses[pCreateInfo->subpass];
-      NIR_PASS(_, p_stage_fs->nir, lower_tlb_input_attachments, subpass);
-   }
+   struct lower_tlb_input_state tlb_input_state = {
+      .subpass = pass ? &pass->subpasses[pCreateInfo->subpass] : NULL,
+      .ial = state->ial,
+      .rendering_info = &pipeline->rendering_info,
+   };
+   NIR_PASS(_, p_stage_fs->nir, lower_tlb_input_attachments, &tlb_input_state);
    if (!pipeline_lower_nir(pipeline, p_stage_fs, pipeline->layout))
       return VK_ERROR_UNKNOWN;
    lower_fs_io(p_stage_fs->nir);
+
+   if (!pass && state->cal &&
+       !vk_color_attachment_location_state_is_identity(state->cal)) {
+      if (needs_early_alpha_to_coverage(state, &pipeline->rendering_info)) {
+         NIR_PASS(_, p_stage_fs->nir, nir_lower_alpha_to_coverage, true, NULL);
+      }
+
+      struct lower_color_output_state color_output_state = {
+         .cal = state->cal,
+         .rendering_info = &pipeline->rendering_info,
+      };
+      NIR_PASS(_, p_stage_fs->nir, lower_color_outputs, &color_output_state);
+   }
 
    if (p_stage_gs) {
       if (!pipeline_lower_nir(pipeline, p_stage_gs, pipeline->layout))

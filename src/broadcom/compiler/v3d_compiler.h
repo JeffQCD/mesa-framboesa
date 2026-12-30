@@ -1112,6 +1112,9 @@ struct v3d_fs_prog_data {
          */
         bool ez_test_only;
 
+        /* Whether the shader reads depth or stencil from the tile buffer. */
+        bool reads_tlb_zs;
+
         bool uses_center_w;
         bool uses_implicit_point_line_varyings;
         bool lock_scoreboard_on_first_thrsw;

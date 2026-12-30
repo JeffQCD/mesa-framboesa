@@ -753,6 +753,17 @@ setup_dynamic_attachment(struct v3dv_device *device,
       set_try_tlb_resolve(device, att);
 }
 
+/* With dynamic rendering, input attachments can only read from the attachments
+ * of the same render pass instance and we always use the TLB for that.
+ */
+static void
+setup_dynamic_tlb_input_attachments(struct v3dv_subpass *subpass)
+{
+   subpass->has_tlb_color_input_self_dependency = true;
+   subpass->has_tlb_depth_stencil_input_self_dependency = true;
+   subpass->is_tlb_color_memory_barrier_safe = true;
+}
+
 void
 v3dv_setup_dynamic_render_pass(struct v3dv_cmd_buffer *cmd_buffer,
                                const VkRenderingInfoKHR *info)
@@ -786,6 +797,8 @@ v3dv_setup_dynamic_render_pass(struct v3dv_cmd_buffer *cmd_buffer,
    pass->multiview_enabled = info->viewMask != 0;
    pass->subpass_count = 1;
    pass->subpasses = subpass;
+
+   setup_dynamic_tlb_input_attachments(subpass);
 
    int a = 0;
    for (int i = 0; i < info->colorAttachmentCount; i++) {
@@ -906,6 +919,8 @@ v3dv_setup_dynamic_render_pass_inheritance(struct v3dv_cmd_buffer *cmd_buffer,
    pass->multiview_enabled = info->viewMask != 0;
    pass->subpass_count = 1;
    pass->subpasses = subpass;
+
+   setup_dynamic_tlb_input_attachments(subpass);
 
    int a = 0;
    for (int i = 0; i < info->colorAttachmentCount; i++) {

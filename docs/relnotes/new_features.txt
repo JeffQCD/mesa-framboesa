@@ -75,3 +75,4 @@ SPV_INTEL_fp_fast_math_mode on rusticl
 Completed OpenCL 2.0 coarse grain buffer SVM support for freedreno
 VK_KHR_push_descriptor on v3dv
 VK_EXT_device_fault on v3dv
+VK_KHR_dynamic_rendering_local_read on v3dv

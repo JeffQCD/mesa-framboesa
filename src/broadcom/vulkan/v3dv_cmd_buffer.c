@@ -1648,6 +1648,14 @@ v3dv_cmd_buffer_check_needs_store(const struct v3dv_cmd_buffer_state *state,
    if (!state->job->is_subpass_finish)
       return true;
 
+   /* The jobs that resume this one also use its RCL, and a barrier inside of
+    * the render pass can finish them before the end of the subpass.
+    */
+   if (state->job->suspending &&
+       state->job->device->vk.enabled_features.dynamicRenderingLocalRead) {
+      return true;
+   }
+
    /* The attachment store operation must be STORE */
    return store_op == VK_ATTACHMENT_STORE_OP_STORE;
 }
@@ -2966,6 +2974,11 @@ job_update_zs_usage(struct v3dv_job *job,
    if (job->writes_zs)
       return;
 
+   const struct v3dv_shader_variant *fs_variant =
+      pipeline->shared_data->variants[BROADCOM_SHADER_FRAGMENT];
+   if (fs_variant && fs_variant->prog_data.fs->reads_tlb_zs)
+      job->uses_zs = true;
+
    const bool has_depth =
       pipeline->rendering_info.depth_attachment_format != VK_FORMAT_UNDEFINED;
    if (dyn->ds.depth.test_enable && has_depth) {
@@ -3508,7 +3521,8 @@ is_tlb_input_barrier_scope(const struct v3dv_subpass *subpass,
 }
 
 /* In Vulkan, vkCmdPipelineBarrier inside a render pass is only allowed
- * for subpass self-dependencies.
+ * for subpass self-dependencies. With dynamic rendering it requires
+ * VK_KHR_dynamic_rendering_local_read.
  */
 static bool
 is_tlb_input_barrier(struct v3dv_cmd_buffer *cmd_buffer,
@@ -3518,8 +3532,11 @@ is_tlb_input_barrier(struct v3dv_cmd_buffer *cmd_buffer,
    if (!state->pass || !state->job)
       return false;
 
-   /* Buffer memory barriers are not allowed inside a render pass instance. */
-   assert(info->bufferMemoryBarrierCount == 0);
+   /* Buffer memory barriers are only allowed inside a render pass instance
+    * with dynamic rendering, for storage buffers written by fragment shaders.
+    */
+   if (info->bufferMemoryBarrierCount > 0)
+      return false;
 
    const struct v3dv_subpass *subpass =
       &state->pass->subpasses[state->subpass_idx];
