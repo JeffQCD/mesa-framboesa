@@ -32,6 +32,7 @@
 #include "util/perf/cpu_trace.h"
 #include "util/u_pack_color.h"
 #include "vk_common_entrypoints.h"
+#include "vk_descriptor_update_template.h"
 #include "vk_util.h"
 
 #define V3D_VERSION 42
@@ -312,6 +313,10 @@ cmd_buffer_free_resources(struct v3dv_cmd_buffer *cmd_buffer)
    if (cmd_buffer->push_constants_resource.bo)
       v3dv_bo_free(cmd_buffer->device,
                    cmd_buffer->push_constants_resource.bo, 0);
+
+   v3dv_DestroyDescriptorPool(v3dv_device_to_handle(cmd_buffer->device),
+                              cmd_buffer->push_descriptor_pool,
+                              &cmd_buffer->device->vk.alloc);
 
    list_for_each_entry_safe(struct v3dv_cmd_buffer_private_obj, pobj,
                             &cmd_buffer->private_objs, list_link) {
@@ -925,13 +930,28 @@ cmd_buffer_reset(struct vk_command_buffer *vk_cmd_buffer,
    if (cmd_buffer->status != V3DV_CMD_BUFFER_STATUS_INITIALIZED) {
       struct v3dv_device *device = cmd_buffer->device;
 
-      /* FIXME: For now we always free all resources as if
+      /* Keep the pool for push descriptors, since creating one every time we
+       * record the command buffer is expensive.
+       */
+      VkDescriptorPool push_descriptor_pool = VK_NULL_HANDLE;
+      if (!(flags & VK_COMMAND_BUFFER_RESET_RELEASE_RESOURCES_BIT)) {
+         push_descriptor_pool = cmd_buffer->push_descriptor_pool;
+         cmd_buffer->push_descriptor_pool = VK_NULL_HANDLE;
+      }
+
+      /* FIXME: For now we always free all other resources as if
        * VK_COMMAND_BUFFER_RESET_RELEASE_RESOURCES_BIT was set.
        */
       if (cmd_buffer->status != V3DV_CMD_BUFFER_STATUS_NEW)
          cmd_buffer_free_resources(cmd_buffer);
 
       cmd_buffer_init(cmd_buffer, device);
+
+      if (push_descriptor_pool != VK_NULL_HANDLE) {
+         v3dv_ResetDescriptorPool(v3dv_device_to_handle(device),
+                                  push_descriptor_pool, 0);
+         cmd_buffer->push_descriptor_pool = push_descriptor_pool;
+      }
    }
 
    assert(cmd_buffer->status == V3DV_CMD_BUFFER_STATUS_INITIALIZED);
@@ -4253,6 +4273,230 @@ v3dv_CmdBindDescriptorSets2KHR(VkCommandBuffer commandBuffer,
                                  pInfo->dynamicOffsetCount,
                                  pInfo->pDynamicOffsets);
    }
+}
+
+static VkResult
+create_push_descriptor_pool(struct v3dv_cmd_buffer *cmd_buffer,
+                            const struct v3dv_descriptor_set_layout *layout)
+{
+   struct v3dv_device *device = cmd_buffer->device;
+
+   /* If this is not the first pool we create for this command buffer
+    * size it based on the size of the currently exhausted pool.
+    */
+   uint32_t descriptor_count = 64;
+   if (cmd_buffer->push_descriptor_pool != VK_NULL_HANDLE) {
+      struct v3dv_descriptor_pool *exhausted_pool =
+         v3dv_descriptor_pool_from_handle(cmd_buffer->push_descriptor_pool);
+      descriptor_count = MIN2(exhausted_pool->max_entry_count * 2, 1024);
+   }
+
+   /* The type with the largest descriptors, so the pool is good for any
+    * layout. Multiplanar images need more than one per descriptor.
+    */
+   const VkDescriptorType type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+   const uint32_t min_count =
+      DIV_ROUND_UP(layout->bo_size,
+                   v3d_X((&device->devinfo), descriptor_bo_size)(type));
+   descriptor_count = MAX3(descriptor_count, layout->descriptor_count,
+                           min_count);
+
+   VkDescriptorPoolSize pool_size = {
+      .type = type,
+      .descriptorCount = descriptor_count,
+   };
+   VkDescriptorPoolCreateInfo info = {
+      .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+      .maxSets = descriptor_count,
+      .poolSizeCount = 1,
+      .pPoolSizes = &pool_size,
+   };
+   VkDescriptorPool _pool;
+   VkResult result = v3dv_CreateDescriptorPool(v3dv_device_to_handle(device),
+                                               &info, &device->vk.alloc,
+                                               &_pool);
+   if (result != VK_SUCCESS)
+      return result;
+
+   /* The sets in the exhausted pool may still be in use */
+   if (cmd_buffer->push_descriptor_pool != VK_NULL_HANDLE) {
+      v3dv_cmd_buffer_add_private_obj(
+         cmd_buffer, (uintptr_t) cmd_buffer->push_descriptor_pool,
+         (v3dv_cmd_buffer_private_obj_destroy_cb)v3dv_DestroyDescriptorPool);
+   }
+
+   v3dv_descriptor_pool_from_handle(_pool)->is_driver_internal = true;
+   cmd_buffer->push_descriptor_pool = _pool;
+
+   return VK_SUCCESS;
+}
+
+/* Draws that we have already recorded may still use the previous push set, so
+ * every push gets a new set. They are freed when we reset the command buffer.
+ *
+ * 'written' has the descriptors that the caller is going to write.
+ */
+static struct v3dv_descriptor_set *
+create_push_descriptor_set(struct v3dv_cmd_buffer *cmd_buffer,
+                           const struct v3dv_descriptor_state *descriptor_state,
+                           struct v3dv_descriptor_set_layout *layout,
+                           uint32_t set_index,
+                           uint32_t written)
+{
+   VkDevice _device = v3dv_device_to_handle(cmd_buffer->device);
+   VkDescriptorSetLayout _layout = v3dv_descriptor_set_layout_to_handle(layout);
+   VkDescriptorSet _set;
+
+   VkResult result = VK_ERROR_OUT_OF_POOL_MEMORY;
+   for (uint32_t i = 0; i < 2 && result == VK_ERROR_OUT_OF_POOL_MEMORY; i++) {
+      if (i > 0 || cmd_buffer->push_descriptor_pool == VK_NULL_HANDLE) {
+         result = create_push_descriptor_pool(cmd_buffer, layout);
+         if (result != VK_SUCCESS)
+            break;
+      }
+
+      VkDescriptorSetAllocateInfo info = {
+         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+         .descriptorPool = cmd_buffer->push_descriptor_pool,
+         .descriptorSetCount = 1,
+         .pSetLayouts = &_layout,
+      };
+      result = v3dv_AllocateDescriptorSets(_device, &info, &_set);
+   }
+
+   if (result != VK_SUCCESS) {
+      v3dv_flag_oom(cmd_buffer, NULL);
+      return NULL;
+   }
+
+   struct v3dv_descriptor_set *set = v3dv_descriptor_set_from_handle(_set);
+
+   if ((descriptor_state->valid & (1u << set_index)) &&
+       written != BITFIELD_MASK(layout->descriptor_count)) {
+      v3dv_push_descriptor_set_inherit(cmd_buffer->device, set,
+                                       descriptor_state->descriptor_sets[set_index],
+                                       written);
+   }
+
+   return set;
+}
+
+static uint32_t
+push_descriptor_mask(const struct v3dv_descriptor_set_layout *layout,
+                     uint32_t binding,
+                     uint32_t array_element,
+                     uint32_t count)
+{
+   const uint32_t first = layout->binding[binding].descriptor_index +
+                          array_element;
+   assert(first + count <= MAX_PUSH_DESCRIPTORS);
+   return count ? BITFIELD_RANGE(first, count) : 0;
+}
+
+static void
+cmd_buffer_push_descriptor_set(struct v3dv_cmd_buffer *cmd_buffer,
+                               VkPipelineBindPoint bind_point,
+                               const VkPushDescriptorSetInfoKHR *info)
+{
+   V3DV_FROM_HANDLE(v3dv_pipeline_layout, layout, info->layout);
+   struct v3dv_descriptor_set_layout *set_layout = layout->set[info->set].layout;
+
+   const struct v3dv_descriptor_state *descriptor_state =
+      bind_point == VK_PIPELINE_BIND_POINT_COMPUTE ?
+      &cmd_buffer->state.compute.descriptor_state :
+      &cmd_buffer->state.gfx.descriptor_state;
+
+   uint32_t written = 0;
+   for (uint32_t i = 0; i < info->descriptorWriteCount; i++) {
+      const VkWriteDescriptorSet *write = &info->pDescriptorWrites[i];
+      written |= push_descriptor_mask(set_layout, write->dstBinding,
+                                      write->dstArrayElement,
+                                      write->descriptorCount);
+   }
+
+   struct v3dv_descriptor_set *set =
+      create_push_descriptor_set(cmd_buffer, descriptor_state, set_layout,
+                                 info->set, written);
+   if (!set)
+      return;
+
+   VkDescriptorSet _set = v3dv_descriptor_set_to_handle(set);
+   for (uint32_t i = 0; i < info->descriptorWriteCount; i++) {
+      VkWriteDescriptorSet write = info->pDescriptorWrites[i];
+
+      /* Applications can push immutable samplers, but the set has them since
+       * we created it.
+       */
+      if (write.descriptorType == VK_DESCRIPTOR_TYPE_SAMPLER &&
+          set_layout->binding[write.dstBinding].immutable_samplers_offset)
+         continue;
+
+      /* The dstSet we get from the application is ignored */
+      write.dstSet = _set;
+      v3dv_UpdateDescriptorSets(v3dv_device_to_handle(cmd_buffer->device),
+                                1, &write, 0, NULL);
+   }
+
+   v3dv_CmdBindDescriptorSets(v3dv_cmd_buffer_to_handle(cmd_buffer),
+                              bind_point, info->layout, info->set, 1, &_set,
+                              0, NULL);
+}
+
+VKAPI_ATTR void VKAPI_CALL
+v3dv_CmdPushDescriptorSet2KHR(VkCommandBuffer commandBuffer,
+                              const VkPushDescriptorSetInfoKHR *pInfo)
+{
+   V3DV_FROM_HANDLE(v3dv_cmd_buffer, cmd_buffer, commandBuffer);
+
+   if (pInfo->stageFlags & VK_SHADER_STAGE_ALL_GRAPHICS) {
+      cmd_buffer_push_descriptor_set(cmd_buffer,
+                                     VK_PIPELINE_BIND_POINT_GRAPHICS, pInfo);
+   }
+
+   if (pInfo->stageFlags & VK_SHADER_STAGE_COMPUTE_BIT) {
+      cmd_buffer_push_descriptor_set(cmd_buffer,
+                                     VK_PIPELINE_BIND_POINT_COMPUTE, pInfo);
+   }
+}
+
+VKAPI_ATTR void VKAPI_CALL
+v3dv_CmdPushDescriptorSetWithTemplate2KHR(
+   VkCommandBuffer commandBuffer,
+   const VkPushDescriptorSetWithTemplateInfoKHR *pInfo)
+{
+   V3DV_FROM_HANDLE(v3dv_cmd_buffer, cmd_buffer, commandBuffer);
+   V3DV_FROM_HANDLE(v3dv_pipeline_layout, layout, pInfo->layout);
+   V3DV_FROM_HANDLE(vk_descriptor_update_template, template,
+                    pInfo->descriptorUpdateTemplate);
+   struct v3dv_descriptor_set_layout *set_layout =
+      layout->set[pInfo->set].layout;
+
+   const struct v3dv_descriptor_state *descriptor_state =
+      template->bind_point == VK_PIPELINE_BIND_POINT_COMPUTE ?
+      &cmd_buffer->state.compute.descriptor_state :
+      &cmd_buffer->state.gfx.descriptor_state;
+
+   uint32_t written = 0;
+   for (uint32_t i = 0; i < template->entry_count; i++) {
+      const struct vk_descriptor_template_entry *entry = &template->entries[i];
+      written |= push_descriptor_mask(set_layout, entry->binding,
+                                      entry->array_element,
+                                      entry->array_count);
+   }
+
+   struct v3dv_descriptor_set *set =
+      create_push_descriptor_set(cmd_buffer, descriptor_state, set_layout,
+                                 pInfo->set, written);
+   if (!set)
+      return;
+
+   VkDescriptorSet _set = v3dv_descriptor_set_to_handle(set);
+   v3dv_UpdateDescriptorSetWithTemplate(v3dv_device_to_handle(cmd_buffer->device),
+                                        _set, pInfo->descriptorUpdateTemplate,
+                                        pInfo->pData);
+
+   v3dv_CmdBindDescriptorSets(commandBuffer, template->bind_point,
+                              pInfo->layout, pInfo->set, 1, &_set, 0, NULL);
 }
 
 VKAPI_ATTR void VKAPI_CALL

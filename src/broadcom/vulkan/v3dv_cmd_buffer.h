@@ -660,6 +660,9 @@ struct v3dv_cmd_buffer {
     */
    struct list_head private_objs; /* v3dv_cmd_buffer_private_obj */
 
+   /* The current descriptor pool for push descriptor sets */
+   VkDescriptorPool push_descriptor_pool;
+
    /* Per-command buffer resources for meta operations. */
    struct {
       struct {

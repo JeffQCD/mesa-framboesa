@@ -195,6 +195,7 @@ get_device_extensions(const struct v3dv_physical_device *device,
       .KHR_line_rasterization               = true,
       .KHR_load_store_op_none               = true,
       .KHR_performance_query                = v3d_has_feature(device, DRM_V3D_PARAM_SUPPORTS_PERFMON),
+      .KHR_push_descriptor                  = true,
       .KHR_relaxed_block_layout             = true,
       .KHR_robustness2                      = true,
       .KHR_maintenance1                     = true,
@@ -1407,6 +1408,9 @@ get_device_properties(const struct v3dv_physical_device *device,
       .maxSubgroupSize = V3D_CHANNELS,
       .maxComputeWorkgroupSubgroups = V3D_MAX_CSD_WG_SIZE / V3D_CHANNELS,
       .requiredSubgroupSizeStages = VK_SHADER_STAGE_COMPUTE_BIT,
+
+      /* VK_KHR_push_descriptor */
+      .maxPushDescriptors = MAX_PUSH_DESCRIPTORS,
 
       /* VK_KHR_maintenance5 */
       .earlyFragmentMultisampleCoverageAfterSampleCounting = true,

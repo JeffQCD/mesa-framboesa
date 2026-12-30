@@ -271,6 +271,12 @@ struct v3dv_sampler {
 #define V3DV_NO_SAMPLER_16BIT_IDX 0
 #define V3DV_NO_SAMPLER_32BIT_IDX 1
 
+void
+v3dv_push_descriptor_set_inherit(struct v3dv_device *device,
+                                 struct v3dv_descriptor_set *set,
+                                 const struct v3dv_descriptor_set *prev,
+                                 uint32_t written);
+
 struct v3dv_descriptor *
 v3dv_descriptor_map_get_descriptor(struct v3dv_descriptor_state *descriptor_state,
                                    struct v3dv_descriptor_map *map,

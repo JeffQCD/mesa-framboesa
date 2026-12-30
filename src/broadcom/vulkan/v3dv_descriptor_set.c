@@ -1481,6 +1481,12 @@ v3dv_UpdateDescriptorSetWithTemplate(
          break;
 
       case VK_DESCRIPTOR_TYPE_SAMPLER:
+         /* Only valid for push descriptors. We fill these when we create the
+          * set.
+          */
+         if (binding_layout->immutable_samplers_offset)
+            break;
+
          for (uint32_t j = 0; j < entry->array_count; j++) {
             const VkDescriptorImageInfo *info =
                pData + entry->offset + j * entry->stride;
@@ -1548,6 +1554,70 @@ v3dv_UpdateDescriptorSetWithTemplate(
 
       default:
          UNREACHABLE("Unsupported descriptor type");
+      }
+   }
+}
+
+/* Descriptors that a push doesn't write keep the value that they had in the
+ * previous push set, as long as both sets have the same layout. We write them
+ * again from the host copy, since reading the descriptor BO is slow.
+ */
+void
+v3dv_push_descriptor_set_inherit(struct v3dv_device *device,
+                                 struct v3dv_descriptor_set *set,
+                                 const struct v3dv_descriptor_set *prev,
+                                 uint32_t written)
+{
+   const struct v3dv_descriptor_set_layout *layout = set->layout;
+
+   if (prev->layout != layout &&
+       (prev->layout->flags != layout->flags ||
+        prev->layout->binding_count != layout->binding_count ||
+        prev->layout->descriptor_count != layout->descriptor_count ||
+        prev->layout->bo_size != layout->bo_size ||
+        memcmp(prev->layout->binding, layout->binding,
+               layout->binding_count * sizeof(layout->binding[0])))) {
+      return;
+   }
+
+   for (uint32_t b = 0; b < layout->binding_count; b++) {
+      const struct v3dv_descriptor_set_binding_layout *blayout =
+         &layout->binding[b];
+
+      /* These are filled when we create the set */
+      if (blayout->type == VK_DESCRIPTOR_TYPE_SAMPLER &&
+          blayout->immutable_samplers_offset)
+         continue;
+
+      for (uint32_t i = 0; i < blayout->array_size; i++) {
+         const uint32_t index = blayout->descriptor_index + i;
+         if (written & BITFIELD_BIT(index))
+            continue;
+
+         const struct v3dv_descriptor *src = &prev->descriptors[index];
+         struct v3dv_descriptor *dst = &set->descriptors[index];
+
+         switch (blayout->type) {
+         case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:
+         case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:
+            *dst = *src;
+            break;
+         case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER:
+         case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER:
+            /* Without nullDescriptor this has never been written */
+            if (src->buffer_view || device->vk.enabled_features.nullDescriptor) {
+               write_buffer_view_descriptor(device, dst, blayout->type, set,
+                                            blayout, src->buffer_view, i);
+            }
+            break;
+         default:
+            if (src->image_view || src->sampler ||
+                device->vk.enabled_features.nullDescriptor) {
+               write_image_descriptor(device, dst, blayout->type, set, blayout,
+                                      src->image_view, src->sampler, i);
+            }
+            break;
+         }
       }
    }
 }
