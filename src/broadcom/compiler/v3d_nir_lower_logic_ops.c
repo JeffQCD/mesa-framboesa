@@ -207,6 +207,9 @@ v3d_emit_logic_op_raw(struct v3d_compile *c, nir_builder *b,
                       int rt, int sample)
 {
         const uint8_t *fmt_swz = v3d_get_format_swizzle_for_rt(c, rt);
+        const enum pipe_format format = c->fs_key->color_fmt[rt].format;
+        const bool is_signed = util_format_is_pure_sint(format) ||
+                               util_format_is_snorm(format);
 
         nir_def *op_res[4];
         for (int i = 0; i < 4; i++) {
@@ -217,13 +220,14 @@ v3d_emit_logic_op_raw(struct v3d_compile *c, nir_builder *b,
 
                 /* We configure our integer RTs to clamp, so we need to ignore
                  * result bits that don't fit in the destination RT component
-                 * size.
+                 * size. Signed operands are sign-extended, so the result is
+                 * too and it always fits: masking it would turn negative
+                 * values into large positive ones.
                  */
                 uint32_t bits =
                         util_format_get_component_bits(
-                                c->fs_key->color_fmt[rt].format,
-                                UTIL_FORMAT_COLORSPACE_RGB, i);
-                if (bits > 0 && bits < 32) {
+                                format, UTIL_FORMAT_COLORSPACE_RGB, i);
+                if (!is_signed && bits > 0 && bits < 32) {
                         op_res[i] =
                                 nir_iand_imm(b, op_res[i], (1u << bits) - 1);
                 }
