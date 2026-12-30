@@ -188,17 +188,24 @@ static const uint8_t *
 v3d_get_format_swizzle_for_rt(struct v3d_compile *c, int rt)
 {
         static const uint8_t ident[4] = { 0, 1, 2, 3 };
+        const uint8_t *swizzle = c->fs_key->color_fmt[rt].swizzle;
 
         /* We will automatically swap R and B channels for BGRA formats
          * on tile loads and stores (see 'swap_rb' field in v3d_resource) so
          * we want to treat these surfaces as if they were regular RGBA formats.
          */
-        if (c->fs_key->color_fmt[rt].swizzle[0] == 2 &&
+        if (swizzle[0] == 2 &&
             c->fs_key->color_fmt[rt].format != PIPE_FORMAT_B5G6R5_UNORM) {
                 return ident;
-        } else {
-                return  c->fs_key->color_fmt[rt].swizzle;
         }
+
+        /* The same goes for formats with alpha in the first channel (ABGR4 and
+         * ARGB4 in Vulkan), which use the 'channel_reverse' field.
+         */
+        if (swizzle[0] == 1 || swizzle[0] == 3)
+                return ident;
+
+        return swizzle;
 }
 
 static nir_def *
