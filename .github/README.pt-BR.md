@@ -12,7 +12,7 @@ favorece um programa específico.
 
 ## O que muda
 
-Vinte e sete patches sobre o Mesa original [`c2d46a57663`](https://gitlab.freedesktop.org/mesa/mesa/-/commit/c2d46a57663).
+Trinta e três patches sobre o Mesa original [`c2d46a57663`](https://gitlab.freedesktop.org/mesa/mesa/-/commit/c2d46a57663).
 
 **Mais rápido**
 
@@ -47,6 +47,8 @@ Vinte e sete patches sobre o Mesa original [`c2d46a57663`](https://gitlab.freede
 | [Operações de bits com bordas suavizadas](https://github.com/JeffQCD/mesa-framboesa/commit/474ba264a86) | Programas podem desenhar em várias imagens ao mesmo tempo e inverter ou combinar os bits das cores. Com a suavização de bordas (MSAA) ligada, isso estragava as outras imagens do mesmo desenho, em alguns formatos |
 | [Operações de bits em mais formatos](https://github.com/JeffQCD/mesa-framboesa/commit/3c8e40eeaa1) | Inverter ou combinar os bits das cores dava a cor errada em imagens com 16 bits por canal ou com números negativos |
 | [Operações de bits, fechamento](https://github.com/JeffQCD/mesa-framboesa/commit/fe8f4253786) | As mesmas operações podiam fechar o programa quando ele escrevia só alguns dos canais de cor |
+| [Operações de bits com 4 bits por canal](https://github.com/JeffQCD/mesa-framboesa/commit/528c3e87bf6) | As mesmas operações misturavam os canais de cor em dois formatos compactos de imagem, por exemplo o vermelho com o verde |
+| [Operações de bits com 10 bits por canal](https://github.com/JeffQCD/mesa-framboesa/commit/8f50d394825) | As mesmas operações davam cores um pouco erradas em um dos dois formatos com 10 bits por canal |
 | [Dados de vértice sem uso](https://github.com/JeffQCD/mesa-framboesa/commit/d1c1169acd4) | Quando o programa mandava, em cada vértice, dados que o desenho não usava, partes dos modelos 3D podiam sumir e, em alguns casos, a GPU travava |
 | [Recorte no geometry shader](https://github.com/JeffQCD/mesa-framboesa/commit/9d3d06fa55c) | Em programas que cortam objetos por um plano (`gl_ClipDistance`) no geometry shader, uma etapa que cria ou muda formas na GPU, o corte era ignorado |
 | [Imagens lineares, conteúdo](https://github.com/JeffQCD/mesa-framboesa/commit/05930204d71) | O programa podia ver uma versão antiga de uma imagem que tinha acabado de mudar (imagens no formato linear) |

@@ -12,7 +12,7 @@ favours a particular program.
 
 ## What is different
 
-Twenty-seven patches on top of upstream Mesa [`c2d46a57663`](https://gitlab.freedesktop.org/mesa/mesa/-/commit/c2d46a57663).
+Thirty-three patches on top of upstream Mesa [`c2d46a57663`](https://gitlab.freedesktop.org/mesa/mesa/-/commit/c2d46a57663).
 
 **Faster**
 
@@ -47,6 +47,8 @@ Twenty-seven patches on top of upstream Mesa [`c2d46a57663`](https://gitlab.free
 | [Bitwise colours with smoothed edges](https://github.com/JeffQCD/mesa-framboesa/commit/474ba264a86) | Programs can draw to several pictures at once and invert or combine the bits of the colours. With edge smoothing (MSAA) on, this spoiled the other pictures of the same drawing, in some formats |
 | [Bitwise colours in more formats](https://github.com/JeffQCD/mesa-framboesa/commit/3c8e40eeaa1) | Inverting or combining the bits of the colours gave wrong colours in pictures with 16 bits per channel or with negative numbers |
 | [Bitwise colours, crash](https://github.com/JeffQCD/mesa-framboesa/commit/fe8f4253786) | The same operations could close the program when it wrote only some of the colour channels |
+| [Bitwise colours with 4 bits per channel](https://github.com/JeffQCD/mesa-framboesa/commit/528c3e87bf6) | The same operations mixed up the colour channels in two compact picture formats, for example red with green |
+| [Bitwise colours with 10 bits per channel](https://github.com/JeffQCD/mesa-framboesa/commit/8f50d394825) | The same operations gave slightly wrong colours in one of the two formats with 10 bits per channel |
 | [Unused vertex data](https://github.com/JeffQCD/mesa-framboesa/commit/d1c1169acd4) | When a program sent data for each vertex that the drawing did not use, parts of 3D models could go missing, and in some cases the GPU hung |
 | [Clipping in geometry shaders](https://github.com/JeffQCD/mesa-framboesa/commit/9d3d06fa55c) | Programs that cut objects along a plane (`gl_ClipDistance`) from a geometry shader, a step that creates or changes shapes on the GPU, had the cut ignored |
 | [Linear images, contents](https://github.com/JeffQCD/mesa-framboesa/commit/05930204d71) | A program could see an old version of a picture it had just changed (images in linear layout) |
