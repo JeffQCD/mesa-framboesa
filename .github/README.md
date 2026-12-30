@@ -12,7 +12,7 @@ favours a particular program.
 
 ## What is different
 
-Thirty-five patches on top of upstream Mesa [`c2d46a57663`](https://gitlab.freedesktop.org/mesa/mesa/-/commit/c2d46a57663).
+Thirty-nine patches on top of upstream Mesa [`c2d46a57663`](https://gitlab.freedesktop.org/mesa/mesa/-/commit/c2d46a57663).
 
 **Faster**
 
@@ -66,7 +66,7 @@ Thirty-five patches on top of upstream Mesa [`c2d46a57663`](https://gitlab.freed
 
 In our tests, some 3D games became clearly faster and others stayed the same.
 
-It still announces Vulkan **1.3**. This GPU cannot meet all of 1.4; what fits comes in as extensions. Added so far: [`VK_KHR_push_descriptor`](https://github.com/JeffQCD/mesa-framboesa/commit/7e281c9b189), for programs that ask for it.
+It still announces Vulkan **1.3**. This GPU cannot meet all of 1.4; what fits comes in as extensions. Added so far: [`VK_KHR_push_descriptor`](https://github.com/JeffQCD/mesa-framboesa/commit/7e281c9b189), for programs that ask for it, [`VK_EXT_device_fault`](https://github.com/JeffQCD/mesa-framboesa/commit/95f3f0d1810), which lets a program ask whether it caused a GPU hang, and [`VK_KHR_dynamic_rendering_local_read`](https://github.com/JeffQCD/mesa-framboesa/commit/e2f34b5e685), which lets a program read back what it has just drawn from the memory inside the GPU, without a trip to RAM.
 
 **OpenGL is not the goal here.** Keep using the system's driver for it.
 

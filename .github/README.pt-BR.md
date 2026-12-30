@@ -12,7 +12,7 @@ favorece um programa específico.
 
 ## O que muda
 
-Trinta e cinco patches sobre o Mesa original [`c2d46a57663`](https://gitlab.freedesktop.org/mesa/mesa/-/commit/c2d46a57663).
+Trinta e nove patches sobre o Mesa original [`c2d46a57663`](https://gitlab.freedesktop.org/mesa/mesa/-/commit/c2d46a57663).
 
 **Mais rápido**
 
@@ -66,7 +66,7 @@ Trinta e cinco patches sobre o Mesa original [`c2d46a57663`](https://gitlab.free
 
 Nos nossos testes, alguns jogos 3D ficaram claramente mais rápidos e outros ficaram iguais.
 
-O driver continua anunciando Vulkan **1.3**. Esta GPU não atende a tudo do 1.4; o que couber entra como extensão. Já acrescentada: [`VK_KHR_push_descriptor`](https://github.com/JeffQCD/mesa-framboesa/commit/7e281c9b189), para programas que a pedem.
+O driver continua anunciando Vulkan **1.3**. Esta GPU não atende a tudo do 1.4; o que couber entra como extensão. Já acrescentadas: [`VK_KHR_push_descriptor`](https://github.com/JeffQCD/mesa-framboesa/commit/7e281c9b189), para programas que a pedem, [`VK_EXT_device_fault`](https://github.com/JeffQCD/mesa-framboesa/commit/95f3f0d1810), com a qual um programa pergunta se foi ele que travou a GPU, e [`VK_KHR_dynamic_rendering_local_read`](https://github.com/JeffQCD/mesa-framboesa/commit/e2f34b5e685), com a qual ele lê de volta o que acabou de desenhar direto da memória interna da GPU, sem passar pela RAM.
 
 **OpenGL não é o objetivo aqui.** Para ele, continue com o driver do sistema.
 
