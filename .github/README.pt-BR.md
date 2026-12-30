@@ -12,7 +12,7 @@ favorece um programa específico.
 
 ## O que muda
 
-Trinta e três patches sobre o Mesa original [`c2d46a57663`](https://gitlab.freedesktop.org/mesa/mesa/-/commit/c2d46a57663).
+Trinta e cinco patches sobre o Mesa original [`c2d46a57663`](https://gitlab.freedesktop.org/mesa/mesa/-/commit/c2d46a57663).
 
 **Mais rápido**
 
@@ -25,6 +25,7 @@ Trinta e três patches sobre o Mesa original [`c2d46a57663`](https://gitlab.free
 | [Shaders pesados](https://github.com/JeffQCD/mesa-framboesa/commit/b578d2fe459) | Shaders são os programas que calculam cada ponto da imagem. Alguns, como borrões com muitas amostras, não cabiam na memória interna da GPU e rodavam pela metade da capacidade. Mais deles agora rodam com ela toda |
 | [Leitura de buffers](https://github.com/JeffQCD/mesa-framboesa/commit/3412a8fb38c) | Alguns programas conferem, antes de cada leitura, se ela está dentro dos próprios dados. Essa conferência custava mais que a leitura. Agora a GPU faz as duas de uma vez, o que acelera shaders que leem muitos dados de vértice assim |
 | [Menos trabalho da CPU por desenho](https://github.com/JeffQCD/mesa-framboesa/commit/f6571dc9cba) | Para cada objeto desenhado, o driver lista a memória que a GPU vai usar. Antes ele percorria todas as vagas possíveis, quase sempre vazias. Agora percorre só as usadas, o que deixa mais tempo de CPU para o programa |
+| [Reuso da memória de descritores](https://github.com/JeffQCD/mesa-framboesa/commit/5f0551d696f) | Os programas listam as texturas e os buffers de cada objeto em blocos de memória que eles reaproveitam. O driver limpava o bloco inteiro toda vez; agora limpa só a parte usada |
 | [Limite da cor](https://github.com/JeffQCD/mesa-framboesa/commit/00f5f066fe8) | Muitos shaders terminam garantindo que a cor está dentro da faixa válida. Nos formatos de imagem mais comuns a GPU já faz isso sozinha, e agora esse passo a mais é retirado |
 | [Teste de opções](https://github.com/JeffQCD/mesa-framboesa/commit/071f9653192) | Um mesmo shader costuma servir para muitos tipos de material e confere, em cada ponto, quais opções estão ligadas. Cada conferência gastava dois passos da GPU. Agora gasta um |
 | [Cor que ninguém vê](https://github.com/JeffQCD/mesa-framboesa/commit/c3e86855a8d) | Para marcar sombras ou descobrir o que está na frente, programas costumam desenhar objetos com a cor desligada. A GPU ainda calculava a cor de cada ponto e depois a jogava fora. Agora ela pula esse trabalho |
@@ -65,7 +66,7 @@ Trinta e três patches sobre o Mesa original [`c2d46a57663`](https://gitlab.free
 
 Nos nossos testes, alguns jogos 3D ficaram claramente mais rápidos e outros ficaram iguais.
 
-O driver continua anunciando Vulkan **1.3**. Esta GPU não atende a tudo do 1.4; o que couber entra como extensão.
+O driver continua anunciando Vulkan **1.3**. Esta GPU não atende a tudo do 1.4; o que couber entra como extensão. Já acrescentada: [`VK_KHR_push_descriptor`](https://github.com/JeffQCD/mesa-framboesa/commit/7e281c9b189), para programas que a pedem.
 
 **OpenGL não é o objetivo aqui.** Para ele, continue com o driver do sistema.
 

@@ -12,7 +12,7 @@ favours a particular program.
 
 ## What is different
 
-Thirty-three patches on top of upstream Mesa [`c2d46a57663`](https://gitlab.freedesktop.org/mesa/mesa/-/commit/c2d46a57663).
+Thirty-five patches on top of upstream Mesa [`c2d46a57663`](https://gitlab.freedesktop.org/mesa/mesa/-/commit/c2d46a57663).
 
 **Faster**
 
@@ -25,6 +25,7 @@ Thirty-three patches on top of upstream Mesa [`c2d46a57663`](https://gitlab.free
 | [Heavy shaders](https://github.com/JeffQCD/mesa-framboesa/commit/b578d2fe459) | Shaders are the programs that work out each point of the picture. Some, such as blurs with many samples, did not fit in the GPU's internal memory and ran at half capacity. More of them now run at full capacity |
 | [Buffer reads](https://github.com/JeffQCD/mesa-framboesa/commit/3412a8fb38c) | Some programs check, before every read, that it is within the data they own. That check cost more than the read itself. The GPU now does both in one go, which speeds up shaders that read a lot of vertex data this way |
 | [Less CPU work per draw](https://github.com/JeffQCD/mesa-framboesa/commit/f6571dc9cba) | For every object drawn, the driver lists the memory the GPU is going to use. It used to go through every possible slot, almost all of them empty. Now it only goes through the ones in use, which leaves more CPU time for the program |
+| [Reusing descriptor memory](https://github.com/JeffQCD/mesa-framboesa/commit/5f0551d696f) | Programs list the textures and buffers of each object in blocks of memory that they reuse. The driver cleared the whole block every time; now it clears only the part that was used |
 | [Colour limits](https://github.com/JeffQCD/mesa-framboesa/commit/00f5f066fe8) | Many shaders end by making sure that the colour is within the valid range. For the most common picture formats the GPU already does that by itself, so the extra step is now left out |
 | [Option checks](https://github.com/JeffQCD/mesa-framboesa/commit/071f9653192) | A single shader often serves many kinds of material and checks, for each point, which options are on. Each of those checks took the GPU two steps. Now it takes one |
 | [Colours nobody sees](https://github.com/JeffQCD/mesa-framboesa/commit/c3e86855a8d) | To mark shadows or work out what is in front, programs often draw objects with colour turned off. The GPU still worked out the colour of each point and then threw it away. Now it skips that work |
@@ -65,7 +66,7 @@ Thirty-three patches on top of upstream Mesa [`c2d46a57663`](https://gitlab.free
 
 In our tests, some 3D games became clearly faster and others stayed the same.
 
-It still announces Vulkan **1.3**. This GPU cannot meet all of 1.4; what fits comes in as extensions.
+It still announces Vulkan **1.3**. This GPU cannot meet all of 1.4; what fits comes in as extensions. Added so far: [`VK_KHR_push_descriptor`](https://github.com/JeffQCD/mesa-framboesa/commit/7e281c9b189), for programs that ask for it.
 
 **OpenGL is not the goal here.** Keep using the system's driver for it.
 
