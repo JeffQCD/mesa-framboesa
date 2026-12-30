@@ -1455,8 +1455,11 @@ v3d_nir_lower_fs_early(struct v3d_compile *c)
 
         NIR_PASS(_, c->s, v3d_nir_remove_unused_color_writes, c);
 
-        NIR_PASS(_, c->s, v3d_nir_lower_logic_ops, c);
+        /* Logic ops on 16-bit norm render targets work on the integer values
+         * stored in the TLB, so convert the colors first.
+         */
         NIR_PASS(_, c->s, v3d_nir_lower_16bit_norm, c);
+        NIR_PASS(_, c->s, v3d_nir_lower_logic_ops, c);
         NIR_PASS(_, c->s, v3d_nir_lower_tlb_loads, c);
 }
 

@@ -281,7 +281,9 @@ v3d_nir_emit_logic_op(struct v3d_compile *c, nir_builder *b,
                         pack_unorm_rgb10a2, unpack_unorm_rgb10a2);
         }
 
-        if (util_format_is_unorm(c->fs_key->color_fmt[rt].format)) {
+        /* 16-bit norm colors have already been converted to integer. */
+        if (util_format_is_unorm(c->fs_key->color_fmt[rt].format) &&
+            !(c->fs_key->norm_16 & (1 << rt))) {
                 return v3d_emit_logic_op_unorm(
                         c, b, src_chans, dst_chans, rt, 0,
                         nir_pack_unorm_4x8, nir_unpack_unorm_4x8);
