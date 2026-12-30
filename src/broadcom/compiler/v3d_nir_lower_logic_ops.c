@@ -262,6 +262,9 @@ v3d_nir_emit_logic_op(struct v3d_compile *c, nir_builder *b,
 {
         nir_def *dst = v3d_nir_get_tlb_color(b, rt, sample, 0, 4);
 
+        /* The shader may write fewer components than we read below. */
+        src = nir_pad_vector(b, src, 4);
+
         nir_def *src_chans[4], *dst_chans[4];
         for (unsigned i = 0; i < 4; i++) {
                 src_chans[i] = nir_channel(b, src, i);
