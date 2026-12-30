@@ -282,7 +282,9 @@ v3d_nir_emit_logic_op(struct v3d_compile *c, nir_builder *b,
                 dst_chans[i] = nir_channel(b, dst, i);
         }
 
-        if (c->fs_key->color_fmt[rt].format == PIPE_FORMAT_R10G10B10A2_UNORM) {
+        /* R and B are already swapped on tile loads and stores for BGR10A2. */
+        if (c->fs_key->color_fmt[rt].format == PIPE_FORMAT_R10G10B10A2_UNORM ||
+            c->fs_key->color_fmt[rt].format == PIPE_FORMAT_B10G10R10A2_UNORM) {
                 return v3d_emit_logic_op_unorm(
                         c, b, src_chans, dst_chans, rt, 0,
                         pack_unorm_rgb10a2, unpack_unorm_rgb10a2);
