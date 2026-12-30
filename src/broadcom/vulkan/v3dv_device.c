@@ -254,6 +254,7 @@ get_device_extensions(const struct v3dv_physical_device *device,
       .EXT_depth_clamp_zero_one             = device->devinfo.ver >= 71,
       .EXT_depth_clip_control               = true,
       .EXT_depth_clip_enable                = device->devinfo.ver >= 71,
+      .EXT_device_fault                     = device->devinfo.has_reset_counter,
       .EXT_device_memory_report             = true,
       .EXT_load_store_op_none               = true,
       .EXT_inline_uniform_block             = true,
@@ -558,6 +559,10 @@ get_features(const struct v3dv_physical_device *physical_device,
 
       /* VK_EXT_depth_clip_enable */
       .depthClipEnable = physical_device->devinfo.ver >= 71,
+
+      /* VK_EXT_device_fault */
+      .deviceFaultEXT = physical_device->devinfo.has_reset_counter,
+      .deviceFaultVendorBinaryEXT = false,
 
       /* VK_EXT_device_memory_report */
       .deviceMemoryReport = true,
@@ -2135,6 +2140,59 @@ v3dv_device_check_status(struct vk_device *vk_device)
    return VK_SUCCESS;
 }
 
+VKAPI_ATTR VkResult VKAPI_CALL
+v3dv_GetDeviceFaultInfoEXT(VkDevice _device,
+                           VkDeviceFaultCountsEXT *pFaultCounts,
+                           VkDeviceFaultInfoEXT *pFaultInfo)
+{
+   V3DV_FROM_HANDLE(v3dv_device, device, _device);
+   VK_OUTARRAY_MAKE_TYPED(VkDeviceFaultVendorInfoEXT, out,
+                          pFaultInfo ? pFaultInfo->pVendorInfos : NULL,
+                          &pFaultCounts->vendorInfoCount);
+
+   /* The kernel doesn't tell us the address of the fault. */
+   pFaultCounts->addressInfoCount = 0;
+   pFaultCounts->vendorBinarySize = 0;
+
+   /* The kernel increments the global count first, so read it last to never
+    * see more resets from this device than in total.
+    */
+   const uint32_t own_resets = v3d_get_reset_count(device->fd, true);
+   const uint32_t all_resets =
+      v3d_get_reset_count(device->fd, false) - device->initial_reset_count;
+
+   if (pFaultInfo) {
+      const char *desc = "No GPU fault has been detected";
+      if (own_resets) {
+         desc = "The GPU was reset because of a hang caused by this device";
+      } else {
+         /* Without a reset of our own, the device is lost because the kernel
+          * rejected a submission.
+          */
+         vk_foreach_queue(queue, &device->vk) {
+            if (queue->_lost.lost) {
+               desc = queue->_lost.error_msg;
+               break;
+            }
+         }
+      }
+      snprintf(pFaultInfo->description, sizeof(pFaultInfo->description),
+               "%s", desc);
+   }
+
+   if (all_resets) {
+      vk_outarray_append_typed(VkDeviceFaultVendorInfoEXT, &out, info) {
+         snprintf(info->description, sizeof(info->description),
+                  "GPU resets since the device was created "
+                  "(code: caused by this device, data: total)");
+         info->vendorFaultCode = own_resets;
+         info->vendorFaultData = all_resets;
+      }
+   }
+
+   return vk_outarray_status(&out);
+}
+
 static VkResult
 device_get_timestamp(struct vk_device *device, uint64_t *timestamp)
 {
@@ -2233,8 +2291,10 @@ v3dv_CreateDevice(VkPhysicalDevice physicalDevice,
 
    device->devinfo = physical_device->devinfo;
 
-   if (device->devinfo.has_reset_counter)
+   if (device->devinfo.has_reset_counter) {
+      device->initial_reset_count = v3d_get_reset_count(device->fd, false);
       device->vk.check_status = v3dv_device_check_status;
+   }
 
    if (device->vk.enabled_features.robustBufferAccess)
       perf_debug("Device created with Robust Buffer Access enabled.\n");

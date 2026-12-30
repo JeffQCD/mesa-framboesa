@@ -235,6 +235,10 @@ struct v3dv_device {
    struct util_sparse_array bo_map;
 
    struct v3d_device_info devinfo;
+
+   /* Global GPU reset count when the device was created */
+   uint32_t initial_reset_count;
+
    struct v3dv_queue *queues;
    uint32_t queue_count;
 
