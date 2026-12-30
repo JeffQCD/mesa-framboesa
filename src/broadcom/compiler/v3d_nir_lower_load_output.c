@@ -22,6 +22,22 @@ v3d_nir_get_tlb_depth_stencil(nir_builder *b, nir_io_semantics sem, unsigned sam
                                                .io_semantics = sem);
 }
 
+/* The backend emits a single read for each render target and sample and reuses
+ * its result, so it can't be inside control flow where it may be skipped.
+ */
+static nir_cursor
+get_tlb_load_cursor(nir_intrinsic_instr *intr)
+{
+        nir_cf_node *node = &intr->instr.block->cf_node;
+        if (node->parent->type == nir_cf_node_function)
+                return nir_before_instr(&intr->instr);
+
+        while (node->parent->type != nir_cf_node_function)
+                node = node->parent;
+
+        return nir_before_cf_node(node);
+}
+
 static bool
 lower_tlb_load(nir_builder *b, nir_intrinsic_instr *intr, void *data)
 {
@@ -61,19 +77,25 @@ lower_tlb_load(nir_builder *b, nir_intrinsic_instr *intr, void *data)
                 sample_id = is_tile_image ? intr->src[1].ssa :
                                             nir_load_sample_id(b);
         }
-        nir_def *out = is_color ?
-                v3d_nir_get_tlb_color(b, rt, 0, component, num_components) :
-                v3d_nir_get_tlb_depth_stencil(b, sem, 0);
+
+        b->cursor = get_tlb_load_cursor(intr);
+        nir_def *samples[V3D_MAX_SAMPLES];
+        for (unsigned i = 0; i < num_samples; i++) {
+                samples[i] = is_color ?
+                        v3d_nir_get_tlb_color(b, rt, i, component,
+                                              num_components) :
+                        v3d_nir_get_tlb_depth_stencil(b, sem, i);
+        }
+
+        b->cursor = nir_before_instr(&intr->instr);
+        nir_def *out = samples[0];
 
         /* If msaa, run through every sample and, if it matches the current sample
          * id, use it.
          */
         for (unsigned i = 1; i < num_samples; i++) {
                 nir_def *is_cur_sample = nir_ieq_imm(b, sample_id, i);
-                nir_def *val = is_color ?
-                        v3d_nir_get_tlb_color(b, rt, i, component, num_components) :
-                        v3d_nir_get_tlb_depth_stencil(b, sem, i);
-                out = nir_bcsel(b, is_cur_sample, val, out);
+                out = nir_bcsel(b, is_cur_sample, samples[i], out);
         }
 
         /* TLB loads produce a vec4 result, so for D/S we need to
