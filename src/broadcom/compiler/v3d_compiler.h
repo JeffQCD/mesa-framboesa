@@ -687,7 +687,8 @@ struct v3d_compile {
          */
         struct v3d_interp_input *interp;
         struct qreg *outputs;
-        bool msaa_per_sample_output;
+        /* Render targets with a different color for each sample */
+        uint8_t msaa_per_sample_output;
 
         /* Cache of TLB color and Depth/Stencil reads, should the shader have any.
          * For Color, we have a vec4 per sample for each possible RT.

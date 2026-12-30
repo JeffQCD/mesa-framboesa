@@ -2100,8 +2100,8 @@ vir_tlb_color_specifier(struct v3d_compile *c, unsigned rt)
         int num_components = glsl_get_vector_elements(var->type);
         uint8_t spec = 0;
 
-        spec |= c->msaa_per_sample_output ? TLB_SAMPLE_MODE_PER_SAMPLE :
-                                            TLB_SAMPLE_MODE_PER_PIXEL;
+        spec |= c->msaa_per_sample_output & (1 << rt) ?
+                TLB_SAMPLE_MODE_PER_SAMPLE : TLB_SAMPLE_MODE_PER_PIXEL;
         spec |= (7 - rt) << TLB_RENDER_TARGET_SHIFT;
 
         if (c->fs_key->swap_color_rb & (1 << rt))
@@ -2165,9 +2165,10 @@ vir_emit_tlb_color_write(struct v3d_compile *c, unsigned rt,
                 num_components = MAX2(num_components, 3);
         assert(num_components != 0);
 
-        int num_samples = c->msaa_per_sample_output ? V3D_MAX_SAMPLES : 1;
+        bool per_sample = c->msaa_per_sample_output & (1 << rt);
+        int num_samples = per_sample ? V3D_MAX_SAMPLES : 1;
         for (int i = 0; i < num_samples; i++) {
-                struct qreg *color = c->msaa_per_sample_output ?
+                struct qreg *color = per_sample ?
                         &c->sample_colors[(rt * V3D_MAX_SAMPLES + i) * 4] :
                         &c->outputs[var->data.driver_location * 4];
 

@@ -302,7 +302,7 @@ v3d_nir_lower_logic_op_instr(struct v3d_compile *c,
 
         const int logic_op = c->fs_key->logicop_func;
         if (c->fs_key->msaa && logicop_depends_on_dst_color(logic_op)) {
-                c->msaa_per_sample_output = true;
+                c->msaa_per_sample_output |= 1 << rt;
 
                 nir_src *offset = &intr->src[1];
                 nir_alu_type type = nir_intrinsic_src_type(intr);
