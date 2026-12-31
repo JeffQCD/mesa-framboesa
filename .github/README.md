@@ -71,6 +71,7 @@ Forty-three patches on top of upstream Mesa [`c2d46a57663`](https://gitlab.freed
 | 36 | [`VK_EXT_device_fault`](https://github.com/JeffQCD/mesa-framboesa/commit/95f3f0d1810) | A program can ask whether it was the one that hung the GPU |
 | 39 | [`VK_KHR_dynamic_rendering_local_read`](https://github.com/JeffQCD/mesa-framboesa/commit/e2f34b5e685) | A program reads back what it has just drawn straight from the GPU's internal memory, without going through RAM |
 | 43 | [Version name](https://github.com/JeffQCD/mesa-framboesa/commit/b95437c38e0) | The driver reports the Framboesa version in the `driverInfo` field |
+| 44 | [`VK_EXT_vertex_input_dynamic_state`](https://github.com/JeffQCD/mesa-framboesa/commit/7005b0b76a5) | A program changes the vertex format without preparing another pipeline. Switching formats on every draw takes less CPU |
 
 The numbers follow the order of the commits.
 

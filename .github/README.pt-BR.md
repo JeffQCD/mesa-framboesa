@@ -71,6 +71,7 @@ Quarenta e três patches sobre o Mesa original [`c2d46a57663`](https://gitlab.fr
 | 36 | [`VK_EXT_device_fault`](https://github.com/JeffQCD/mesa-framboesa/commit/95f3f0d1810) | Um programa pergunta se foi ele que travou a GPU |
 | 39 | [`VK_KHR_dynamic_rendering_local_read`](https://github.com/JeffQCD/mesa-framboesa/commit/e2f34b5e685) | Um programa lê de volta o que acabou de desenhar direto da memória interna da GPU, sem passar pela RAM |
 | 43 | [Nome da versão](https://github.com/JeffQCD/mesa-framboesa/commit/b95437c38e0) | O driver informa a versão da Framboesa no campo `driverInfo` |
+| 44 | [`VK_EXT_vertex_input_dynamic_state`](https://github.com/JeffQCD/mesa-framboesa/commit/7005b0b76a5) | Um programa muda o formato dos vértices sem preparar outro pipeline. Trocar de formato a cada desenho custa menos processador |
 
 Os números seguem a ordem dos commits.
 
