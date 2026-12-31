@@ -2623,7 +2623,8 @@ ntq_setup_vs_inputs(struct v3d_compile *c)
 
                 /* Handle BGRA inputs */
                 if (start_component == 0 &&
-                    c->vs_key->va_swap_rb_mask & (1 << var->data.location)) {
+                    (c->vs_key->va_dynamic_swap_rb ||
+                     c->vs_key->va_swap_rb_mask & (1 << var->data.location))) {
                         c->vattr_sizes[loc] = MAX2(3, c->vattr_sizes[loc]);
                 }
         }
@@ -3197,9 +3198,23 @@ ntq_emit_load_input(struct v3d_compile *c, nir_intrinsic_instr *instr)
                       }
                }
 
-               index += nir_intrinsic_component(instr);
+               const bool dynamic_swap_rb =
+                      c->s->info.stage == MESA_SHADER_VERTEX &&
+                      c->vs_key->va_dynamic_swap_rb;
+
                for (int i = 0; i < instr->num_components; i++) {
-                      struct qreg vpm_offset = vir_uniform_ui(c, index++);
+                      const int comp = nir_intrinsic_component(instr) + i;
+                      struct qreg vpm_offset;
+                      if (dynamic_swap_rb && (comp == 0 || comp == 2)) {
+                             const uint32_t location =
+                                    nir_intrinsic_io_semantics(instr).location;
+                             vpm_offset =
+                                    vir_uniform(c, QUNIFORM_VPM_INPUT_INDEX,
+                                                v3d_vpm_input_index_data(index, comp,
+                                                                         location));
+                      } else {
+                             vpm_offset = vir_uniform_ui(c, index + comp);
+                      }
                       ntq_store_def(c, &instr->def, i,
                                     vir_LDVPMV_IN(c, vpm_offset));
                 }

@@ -2050,14 +2050,13 @@ pipeline_populate_v3d_vs_key(struct v3d_vs_key *key,
    }
 
    const VkPipelineVertexInputStateCreateInfo *vi_info =
-      pCreateInfo->pVertexInputState;
-   for (uint32_t i = 0; i < vi_info->vertexAttributeDescriptionCount; i++) {
+      pipeline->dynamic_vertex_input ? NULL : pCreateInfo->pVertexInputState;
+   key->va_dynamic_swap_rb = pipeline->dynamic_vertex_input;
+   for (uint32_t i = 0; vi_info && i < vi_info->vertexAttributeDescriptionCount; i++) {
       const VkVertexInputAttributeDescription *desc =
          &vi_info->pVertexAttributeDescriptions[i];
       assert(desc->location < MAX_VERTEX_ATTRIBS);
-      if (desc->format == VK_FORMAT_B8G8R8A8_UNORM ||
-          desc->format == VK_FORMAT_A2R10G10B10_UINT_PACK32 ||
-          desc->format == VK_FORMAT_A2R10G10B10_UNORM_PACK32) {
+      if (v3dv_vertex_format_needs_swap_rb(desc->format)) {
          key->va_swap_rb_mask |= 1 << (VERT_ATTRIB_GENERIC0 + desc->location);
       }
    }
@@ -3456,14 +3455,13 @@ pipeline_populate_graphics_key(struct v3dv_pipeline *pipeline,
    }
 
    const VkPipelineVertexInputStateCreateInfo *vi_info =
-      pCreateInfo->pVertexInputState;
-   for (uint32_t i = 0; i < vi_info->vertexAttributeDescriptionCount; i++) {
+      pipeline->dynamic_vertex_input ? NULL : pCreateInfo->pVertexInputState;
+   key->va_dynamic_swap_rb = pipeline->dynamic_vertex_input;
+   for (uint32_t i = 0; vi_info && i < vi_info->vertexAttributeDescriptionCount; i++) {
       const VkVertexInputAttributeDescription *desc =
          &vi_info->pVertexAttributeDescriptions[i];
       assert(desc->location < MAX_VERTEX_ATTRIBS);
-      if (desc->format == VK_FORMAT_B8G8R8A8_UNORM ||
-          desc->format == VK_FORMAT_A2R10G10B10_UINT_PACK32 ||
-          desc->format == VK_FORMAT_A2R10G10B10_UNORM_PACK32) {
+      if (v3dv_vertex_format_needs_swap_rb(desc->format)) {
          key->va_swap_rb_mask |= 1 << (VERT_ATTRIB_GENERIC0 + desc->location);
       }
    }
@@ -4392,6 +4390,9 @@ pipeline_init(struct v3dv_pipeline *pipeline,
       return result;
    }
 
+   pipeline->dynamic_vertex_input =
+      BITSET_TEST(pipeline_state.dynamic, MESA_VK_DYNAMIC_VI);
+
    const struct vk_input_assembly_state *ia = pipeline_state.ia;
    assert(ia);
    pipeline->topology = vk_topology_to_mesa(ia->primitive_topology);
@@ -4425,12 +4426,14 @@ pipeline_init(struct v3dv_pipeline *pipeline,
       return result;
    }
 
+   /* The application can provide an invalid pointer if the state is dynamic */
    const VkPipelineVertexInputStateCreateInfo *vi_info =
-      pCreateInfo->pVertexInputState;
+      pipeline->dynamic_vertex_input ? NULL : pCreateInfo->pVertexInputState;
 
    const VkPipelineVertexInputDivisorStateCreateInfoEXT *vd_info =
-      vk_find_struct_const(vi_info->pNext,
-                           PIPELINE_VERTEX_INPUT_DIVISOR_STATE_CREATE_INFO_EXT);
+      vi_info ? vk_find_struct_const(vi_info->pNext,
+                                     PIPELINE_VERTEX_INPUT_DIVISOR_STATE_CREATE_INFO_EXT) :
+                NULL;
 
    v3d_X((&device->devinfo), pipeline_pack_compile_state)(pipeline, vi_info, vd_info);
 

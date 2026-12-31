@@ -77,6 +77,7 @@ struct v3dv_pipeline_key {
    uint8_t snorm;
    uint8_t tlb_unorm8;
    uint32_t va_swap_rb_mask;
+   bool va_dynamic_swap_rb;
    bool has_multiview;
    bool line_smooth;
 };
@@ -335,6 +336,23 @@ struct v3dv_pipeline_executable_data {
    char *qpu_str;
 };
 
+struct v3dv_pipeline_vertex_attrib {
+   uint32_t binding;
+   uint32_t offset;
+   VkFormat vk_format;
+};
+
+/* The hardware can't swizzle vertex attributes, so for these formats we need
+ * to swap the R/B channels in the shader.
+ */
+static inline bool
+v3dv_vertex_format_needs_swap_rb(VkFormat format)
+{
+   return format == VK_FORMAT_B8G8R8A8_UNORM ||
+          format == VK_FORMAT_A2R10G10B10_UINT_PACK32 ||
+          format == VK_FORMAT_A2R10G10B10_UNORM_PACK32;
+}
+
 struct v3dv_pipeline {
    struct vk_object_base base;
 
@@ -375,6 +393,11 @@ struct v3dv_pipeline {
 
    bool negative_one_to_one;
 
+   /* Whether the vertex input state is set with vkCmdSetVertexInputEXT. In
+    * that case vb, va and vertex_attrs below are not used.
+    */
+   bool dynamic_vertex_input;
+
    /* Indexed by vertex binding. */
    struct v3dv_pipeline_vertex_binding {
       uint32_t instance_divisor;
@@ -386,11 +409,7 @@ struct v3dv_pipeline {
     * later. The array must be indexed by driver location, since that is the
     * order in which we need to emit the attributes.
     */
-   struct v3dv_pipeline_vertex_attrib {
-      uint32_t binding;
-      uint32_t offset;
-      VkFormat vk_format;
-   } va[MAX_VERTEX_ATTRIBS];
+   struct v3dv_pipeline_vertex_attrib va[MAX_VERTEX_ATTRIBS];
    uint32_t va_count;
 
    enum mesa_prim topology;

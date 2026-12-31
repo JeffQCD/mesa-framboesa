@@ -120,6 +120,10 @@ cmd_buffer_init(struct v3dv_cmd_buffer *cmd_buffer,
    cmd_buffer->state.subpass_idx = -1;
    cmd_buffer->state.meta.subpass_idx = -1;
 
+   cmd_buffer->vk.dynamic_graphics_state.vi = &cmd_buffer->state.vi;
+   cmd_buffer->state.meta.dynamic_graphics_state.vi =
+      &cmd_buffer->state.meta.vi;
+
    cmd_buffer->status = V3DV_CMD_BUFFER_STATUS_INITIALIZED;
 }
 
@@ -2399,6 +2403,33 @@ emit_scissor(struct v3dv_cmd_buffer *cmd_buffer)
    BITSET_CLEAR(vk_dyn->dirty, MESA_VK_DYNAMIC_VP_SCISSORS);
 }
 
+/* Returns true if the uniforms of the vertex shaders need an update */
+static bool
+update_vertex_input_state(struct v3dv_cmd_buffer *cmd_buffer)
+{
+   struct v3dv_pipeline *pipeline = cmd_buffer->state.gfx.pipeline;
+   struct vk_dynamic_graphics_state *dyn =
+      &cmd_buffer->vk.dynamic_graphics_state;
+
+   if (!pipeline->dynamic_vertex_input)
+      return false;
+
+   if (!(cmd_buffer->state.dirty & V3DV_CMD_DIRTY_PIPELINE) &&
+       !BITSET_TEST(dyn->dirty, MESA_VK_DYNAMIC_VI)) {
+      return false;
+   }
+
+   const uint32_t old_swap_rb_mask = cmd_buffer->state.vertex_input.swap_rb_mask;
+
+   v3d_X((&cmd_buffer->device->devinfo),
+         cmd_buffer_update_vertex_input)(cmd_buffer);
+
+   BITSET_CLEAR(dyn->dirty, MESA_VK_DYNAMIC_VI);
+   cmd_buffer->state.dirty |= V3DV_CMD_DIRTY_VERTEX_BUFFER;
+
+   return cmd_buffer->state.vertex_input.swap_rb_mask != old_swap_rb_mask;
+}
+
 static bool
 update_gfx_uniform_state(struct v3dv_cmd_buffer *cmd_buffer)
 {
@@ -2410,6 +2441,7 @@ update_gfx_uniform_state(struct v3dv_cmd_buffer *cmd_buffer)
     */
    struct v3dv_pipeline *pipeline = cmd_buffer->state.gfx.pipeline;
    assert(pipeline);
+   const bool has_new_swap_rb = update_vertex_input_state(cmd_buffer);
    uint32_t dirty = cmd_buffer->state.dirty;
    struct vk_dynamic_graphics_state *dyn =
       &cmd_buffer->vk.dynamic_graphics_state;
@@ -2419,6 +2451,7 @@ update_gfx_uniform_state(struct v3dv_cmd_buffer *cmd_buffer)
                 V3DV_CMD_DIRTY_PUSH_CONSTANTS |
                 V3DV_CMD_DIRTY_DESCRIPTOR_SETS |
                 V3DV_CMD_DIRTY_VIEW_INDEX)) ||
+      has_new_swap_rb ||
       BITSET_TEST(dyn->dirty, MESA_VK_DYNAMIC_VP_VIEWPORTS) ||
       (pipeline->blend.use_software &&
        BITSET_TEST(dyn->dirty, MESA_VK_DYNAMIC_CB_BLEND_CONSTANTS));
@@ -2500,6 +2533,7 @@ update_gfx_uniform_state(struct v3dv_cmd_buffer *cmd_buffer)
       (cmd_buffer->state.dirty_push_constants_stages & VK_SHADER_STAGE_VERTEX_BIT);
 
    const bool needs_vs_update = has_new_viewport ||
+                                has_new_swap_rb ||
                                 has_new_view_index ||
                                 has_new_pipeline ||
                                 has_new_push_constants_vs ||

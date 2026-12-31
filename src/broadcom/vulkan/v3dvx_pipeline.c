@@ -654,19 +654,18 @@ get_attr_type(const struct util_format_description *desc)
 }
 
 static void
-pack_shader_state_attribute_record(struct v3dv_pipeline *pipeline,
+pack_shader_state_attribute_record(uint8_t *vertex_attrs,
                                    uint32_t index,
-                                   const VkVertexInputAttributeDescription *vi_desc)
+                                   VkFormat format,
+                                   uint32_t instance_divisor)
 {
    const uint32_t packet_length =
       cl_packet_length(GL_SHADER_STATE_ATTRIBUTE_RECORD);
 
    const struct util_format_description *desc =
-      vk_format_description(vi_desc->format);
+      vk_format_description(format);
 
-   uint32_t binding = vi_desc->binding;
-
-   v3dvx_pack(&pipeline->vertex_attrs[index * packet_length],
+   v3dvx_pack(&vertex_attrs[index * packet_length],
              GL_SHADER_STATE_ATTRIBUTE_RECORD, attr) {
 
       /* vec_size == 0 means 4 */
@@ -676,7 +675,7 @@ pack_shader_state_attribute_record(struct v3dv_pipeline *pipeline,
       attr.normalized_int_type = desc->channel[0].normalized;
       attr.read_as_int_uint = desc->channel[0].pure_integer;
 
-      attr.instance_divisor = MIN2(pipeline->vb[binding].instance_divisor,
+      attr.instance_divisor = MIN2(instance_divisor,
                                    V3D_MAX_VERTEX_ATTRIB_DIVISOR);
       attr.type = get_attr_type(desc);
    }
@@ -689,6 +688,10 @@ v3dX(pipeline_pack_compile_state)(struct v3dv_pipeline *pipeline,
 {
    pack_shader_state_record(pipeline);
    pack_vcm_cache_size(pipeline);
+
+   /* Dynamic vertex input, see cmd_buffer_update_vertex_input */
+   if (!vi_info)
+      return;
 
    pipeline->vb_count = vi_info->vertexBindingDescriptionCount;
    for (uint32_t i = 0; i < vi_info->vertexBindingDescriptionCount; i++) {
@@ -730,11 +733,88 @@ v3dX(pipeline_pack_compile_state)(struct v3dv_pipeline *pipeline,
          pipeline->va[driver_location].binding = desc->binding;
          pipeline->va[driver_location].vk_format = desc->format;
 
-         pack_shader_state_attribute_record(pipeline, driver_location, desc);
+         pack_shader_state_attribute_record(pipeline->vertex_attrs,
+                                            driver_location, desc->format,
+                                            pipeline->vb[desc->binding].instance_divisor);
 
          pipeline->va_count++;
       }
    }
+}
+
+/* Equivalent to the vertex input part of pipeline_pack_compile_state for the
+ * state set with vkCmdSetVertexInputEXT.
+ */
+void
+v3dX(cmd_buffer_update_vertex_input)(struct v3dv_cmd_buffer *cmd_buffer)
+{
+   const struct vk_vertex_input_state *vi =
+      cmd_buffer->vk.dynamic_graphics_state.vi;
+   const struct v3dv_pipeline *pipeline = cmd_buffer->state.gfx.pipeline;
+   const struct v3d_vs_prog_data *prog_data_vs =
+      pipeline->shared_data->variants[BROADCOM_SHADER_VERTEX]->prog_data.vs;
+   struct v3dv_vertex_input_state *state = &cmd_buffer->state.vertex_input;
+
+   memset(state->va, 0, sizeof(state->va));
+   state->va_count = 0;
+   state->swap_rb_mask = 0;
+   state->default_attribute_values = (struct v3dv_cl_reloc) { NULL, 0 };
+
+   UNUSED bool needs_default_values = false;
+   u_foreach_bit(i, vi->attributes_valid) {
+      const struct vk_vertex_attribute_state *attr = &vi->attributes[i];
+      const struct vk_vertex_binding_state *binding =
+         &vi->bindings[attr->binding];
+      const uint32_t location = i + VERT_ATTRIB_GENERIC0;
+      const uint32_t driver_location =
+         prog_data_vs->driver_location_map[location];
+
+      if (driver_location == -1)
+         continue;
+
+      assert(driver_location < MAX_VERTEX_ATTRIBS);
+      state->va[driver_location].offset = attr->offset;
+      state->va[driver_location].binding = attr->binding;
+      state->va[driver_location].vk_format = attr->format;
+      state->va_count++;
+
+      pack_shader_state_attribute_record(state->vertex_attrs, driver_location,
+                                         attr->format,
+                                         binding->input_rate == VK_VERTEX_INPUT_RATE_INSTANCE ?
+                                         binding->divisor : 0);
+
+      if (v3dv_vertex_format_needs_swap_rb(attr->format))
+         state->swap_rb_mask |= 1u << location;
+
+      /* The default values from the device have 1.0 in W */
+      if (prog_data_vs->vattr_sizes[driver_location] == 4 &&
+          vk_format_is_int(attr->format) &&
+          vk_format_get_nr_components(attr->format) < 4) {
+         needs_default_values = true;
+      }
+   }
+
+#if V3D_VERSION == 42
+   if (!needs_default_values)
+      return;
+
+   struct v3dv_job *job = cmd_buffer->state.job;
+   v3dv_cl_ensure_space(&job->indirect, MAX_VERTEX_ATTRIBS * 16, 32);
+   v3dv_return_if_oom(cmd_buffer, NULL);
+
+   state->default_attribute_values = v3dv_cl_get_address(&job->indirect);
+
+   struct v3dv_cl_out *values = cl_start(&job->indirect);
+   for (uint32_t i = 0; i < MAX_VERTEX_ATTRIBS; i++) {
+      const VkFormat format = state->va[i].vk_format;
+      cl_aligned_u32(&values, 0);
+      cl_aligned_u32(&values, 0);
+      cl_aligned_u32(&values, 0);
+      cl_aligned_u32(&values, format != VK_FORMAT_UNDEFINED &&
+                              vk_format_is_int(format) ? 1 : fui(1.0f));
+   }
+   cl_end(&job->indirect, values);
+#endif
 }
 
 /* @pipeline can be NULL. In that case we assume the most common case. For

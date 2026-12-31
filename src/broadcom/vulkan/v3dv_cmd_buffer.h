@@ -424,6 +424,22 @@ struct v3dv_barrier_state {
    VkAccessFlags2 bcl_image_access;
 };
 
+struct v3dv_vertex_input_state {
+   /* Like the fields with the same name in v3dv_pipeline */
+   struct v3dv_pipeline_vertex_attrib va[MAX_VERTEX_ATTRIBS];
+   uint32_t va_count;
+   uint8_t vertex_attrs[V3DV_GL_SHADER_STATE_ATTRIBUTE_RECORD_LENGTH *
+                        MAX_VERTEX_ATTRIBS];
+
+   /* Only valid if the attributes can't use the default values from the
+    * device. Otherwise its bo is NULL.
+    */
+   struct v3dv_cl_reloc default_attribute_values;
+
+   /* Attributes (by gl_vert_attrib) that need to swap the R/B channels */
+   uint32_t swap_rb_mask;
+};
+
 struct v3dv_cmd_buffer_state {
    struct v3dv_render_pass *pass;
    struct v3dv_framebuffer *framebuffer;
@@ -486,6 +502,14 @@ struct v3dv_cmd_buffer_state {
    struct v3dv_cmd_buffer_attachment_state *attachments;
 
    struct v3dv_vertex_binding vertex_bindings[MAX_VBS];
+
+   /* Storage for vk_dynamic_graphics_state::vi */
+   struct vk_vertex_input_state vi;
+
+   /* Attribute setup for pipelines with dynamic vertex input, computed from
+    * the state above for the shaders of the bound pipeline.
+    */
+   struct v3dv_vertex_input_state vertex_input;
 
    struct {
       VkBuffer buffer;
@@ -553,6 +577,7 @@ struct v3dv_cmd_buffer_state {
       VkRect2D render_area;
 
       struct vk_dynamic_graphics_state dynamic_graphics_state;
+      struct vk_vertex_input_state vi;
       struct v3dv_dynamic_state dynamic;
 
       struct v3dv_cmd_pipeline_state gfx;

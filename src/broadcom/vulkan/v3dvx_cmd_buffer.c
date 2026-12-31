@@ -2754,8 +2754,17 @@ v3dX(cmd_buffer_emit_gl_shader_state)(struct v3dv_cmd_buffer *cmd_buffer)
       job->tmu_dirty_rcl |= prog_data_gs->base.tmu_dirty_rcl;
    }
 
+   const struct v3dv_vertex_input_state *vertex_input =
+      pipeline->dynamic_vertex_input ? &state->vertex_input : NULL;
+   const struct v3dv_pipeline_vertex_attrib *va =
+      vertex_input ? vertex_input->va : pipeline->va;
+   const uint8_t *vertex_attrs =
+      vertex_input ? vertex_input->vertex_attrs : pipeline->vertex_attrs;
+   const uint32_t va_count =
+      vertex_input ? vertex_input->va_count : pipeline->va_count;
+
    /* See GFXH-930 workaround below */
-   uint32_t num_elements_to_emit = MAX2(pipeline->va_count, 1);
+   uint32_t num_elements_to_emit = MAX2(va_count, 1);
 
    uint32_t shader_state_record_length =
       cl_packet_length(GL_SHADER_STATE_RECORD);
@@ -2807,10 +2816,12 @@ v3dX(cmd_buffer_emit_gl_shader_state)(struct v3dv_cmd_buffer *cmd_buffer)
    }
 
 #if V3D_VERSION == 42
-   struct v3dv_bo *default_attribute_values =
-      pipeline->default_attribute_values != NULL ?
-      pipeline->default_attribute_values :
-      pipeline->device->default_attribute_float;
+   struct v3dv_cl_reloc default_attribute_values =
+      v3dv_cl_address(pipeline->default_attribute_values != NULL ?
+                      pipeline->default_attribute_values :
+                      pipeline->device->default_attribute_float, 0);
+   if (vertex_input && vertex_input->default_attribute_values.bo)
+      default_attribute_values = vertex_input->default_attribute_values;
 #endif
 
 #if V3D_VERSION >= 71
@@ -2862,8 +2873,7 @@ v3dX(cmd_buffer_emit_gl_shader_state)(struct v3dv_cmd_buffer *cmd_buffer)
          shader.fragment_shader_uniforms_address = cmd_buffer->state.uniforms.fs;
 
    #if V3D_VERSION == 42
-         shader.address_of_default_attribute_values =
-            v3dv_cl_address(default_attribute_values, 0);
+         shader.address_of_default_attribute_values = default_attribute_values;
    #endif
 
          shader.any_shader_reads_hardware_written_primitive_id =
@@ -2882,13 +2892,13 @@ v3dX(cmd_buffer_emit_gl_shader_state)(struct v3dv_cmd_buffer *cmd_buffer)
       cl_packet_length(GL_SHADER_STATE_ATTRIBUTE_RECORD);
 
    uint32_t emitted_va_count = 0;
-   for (uint32_t i = 0; emitted_va_count < pipeline->va_count; i++) {
+   for (uint32_t i = 0; emitted_va_count < va_count; i++) {
       assert(i < MAX_VERTEX_ATTRIBS);
 
-      if (pipeline->va[i].vk_format == VK_FORMAT_UNDEFINED)
+      if (va[i].vk_format == VK_FORMAT_UNDEFINED)
          continue;
 
-      const uint32_t binding = pipeline->va[i].binding;
+      const uint32_t binding = va[i].binding;
 
       /* We store each vertex attribute in the array using its driver location
        * as index.
@@ -2898,12 +2908,12 @@ v3dX(cmd_buffer_emit_gl_shader_state)(struct v3dv_cmd_buffer *cmd_buffer)
       struct v3dv_vertex_binding *c_vb = &cmd_buffer->state.vertex_bindings[binding];
 
       cl_emit_with_prepacked(&job->indirect, GL_SHADER_STATE_ATTRIBUTE_RECORD,
-                             &pipeline->vertex_attrs[i * packet_length], attr) {
+                             &vertex_attrs[i * packet_length], attr) {
          if (c_vb->buffer) {
             assert(c_vb->buffer->mem->bo);
             attr.address = v3dv_cl_address(c_vb->buffer->mem->bo,
                                            c_vb->buffer->mem_offset +
-                                           pipeline->va[i].offset +
+                                           va[i].offset +
                                            c_vb->offset);
          } else {
             assert(cmd_buffer->device->null_bo);
@@ -2929,7 +2939,7 @@ v3dX(cmd_buffer_emit_gl_shader_state)(struct v3dv_cmd_buffer *cmd_buffer)
          if (i == 0 && cs_uses_builtins && !cs_loaded_any) {
             attr.number_of_values_read_by_coordinate_shader = 1;
             cs_loaded_any = true;
-         } else if (i == pipeline->va_count - 1 && !cs_loaded_any) {
+         } else if (i == va_count - 1 && !cs_loaded_any) {
             attr.number_of_values_read_by_coordinate_shader = 1;
             cs_loaded_any = true;
          }
@@ -2944,7 +2954,7 @@ v3dX(cmd_buffer_emit_gl_shader_state)(struct v3dv_cmd_buffer *cmd_buffer)
       emitted_va_count++;
    }
 
-   if (pipeline->va_count == 0) {
+   if (va_count == 0) {
       /* GFXH-930: At least one attribute must be enabled and read
        * by CS and VS.  If we have no attributes being consumed by
        * the shader, set up a dummy to be loaded into the VPM.

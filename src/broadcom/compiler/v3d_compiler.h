@@ -304,6 +304,12 @@ enum quniform_contents {
         QUNIFORM_FB_LAYERS,
 
         /**
+         * Index in the VPM of a vertex attribute component, for shaders built
+         * with va_dynamic_swap_rb. See v3d_vpm_input_index_data().
+         */
+        QUNIFORM_VPM_INPUT_INDEX,
+
+        /**
          * Current value of gl_ViewIndex for Multiview rendering.
          */
         QUNIFORM_VIEW_INDEX,
@@ -478,6 +484,29 @@ struct v3d_gs_key {
         bool per_vertex_point_size;
 };
 
+/* Data for QUNIFORM_VPM_INPUT_INDEX: the VPM index of component 0 of the
+ * attribute, the component to read and the attribute location.
+ */
+static inline uint32_t
+v3d_vpm_input_index_data(uint32_t base, uint32_t comp, uint32_t location)
+{
+        assert(base < 256 && comp < 4);
+        return base | comp << 8 | location << 16;
+}
+
+static inline uint32_t
+v3d_vpm_input_index(uint32_t data, uint32_t swap_rb_mask)
+{
+        const uint32_t base = data & 0xff;
+        const uint32_t comp = (data >> 8) & 0x3;
+        const uint32_t location = data >> 16;
+
+        if ((swap_rb_mask & (1u << location)) && comp != 1 && comp != 3)
+                return base + 2 - comp;
+
+        return base + comp;
+}
+
 struct v3d_vs_key {
         struct v3d_key base;
 
@@ -489,6 +518,11 @@ struct v3d_vs_key {
          * means to swizzle vertex attributes we need to do it in the shader.
          */
         uint32_t va_swap_rb_mask;
+
+        /* The attributes that need the R/B swap are not known when compiling,
+         * so the driver provides the VPM index of these channels as uniforms.
+         */
+        bool va_dynamic_swap_rb;
 
         bool is_coord;
         bool per_vertex_point_size;
