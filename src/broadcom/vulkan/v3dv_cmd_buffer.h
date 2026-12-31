@@ -216,6 +216,11 @@ struct v3dv_job {
    uint32_t bo_count;
    uint64_t bo_handle_mask;
 
+   /* BOs known to be in the set, indexed by the low bits of their handle, to
+    * skip the search for the few BOs that are added again and again.
+    */
+   struct v3dv_bo *recent_bos[16];
+
    struct v3dv_bo *tile_alloc;
    struct v3dv_bo *tile_state;
 

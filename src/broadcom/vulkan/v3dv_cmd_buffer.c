@@ -59,6 +59,12 @@ v3dv_job_add_bo(struct v3dv_job *job, struct v3dv_bo *bo)
    if (!bo)
       return;
 
+   struct v3dv_bo **recent =
+      &job->recent_bos[bo->handle % ARRAY_SIZE(job->recent_bos)];
+   if (*recent == bo)
+      return;
+   *recent = bo;
+
    if (job->bo_handle_mask & bo->handle_bit) {
       if (_mesa_set_search(job->bos, bo))
          return;
