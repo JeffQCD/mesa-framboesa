@@ -85,6 +85,8 @@
 
 #define V3DV_API_VERSION VK_MAKE_VERSION(1, 3, VK_HEADER_VERSION)
 
+#define FRAMBOESA_VERSION "0.1"
+
 #ifdef MESA_ANDROID_STRICT
 #if ANDROID_API_LEVEL <= 32
 /* Android 12.1 and lower support only Vulkan API v1.1 */
@@ -1471,7 +1473,8 @@ get_device_properties(const struct v3dv_physical_device *device,
    snprintf(properties->driverName, VK_MAX_DRIVER_NAME_SIZE, "V3DV Mesa");
    memset(properties->driverInfo, 0, VK_MAX_DRIVER_INFO_SIZE);
    snprintf(properties->driverInfo, VK_MAX_DRIVER_INFO_SIZE,
-            "Mesa " PACKAGE_VERSION MESA_GIT_SHA1);
+            "Framboesa " FRAMBOESA_VERSION " (Mesa " PACKAGE_VERSION
+            MESA_GIT_SHA1 ")");
 
    /* We don't use image layouts, so every layout
     * is supported for host copies.
