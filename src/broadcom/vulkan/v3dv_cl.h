@@ -185,6 +185,23 @@ void v3dv_cl_ensure_space_with_branch(struct v3dv_cl *cl, uint32_t space);
                 assert(v3dv_cl_offset(cl) <= (cl)->size);        \
         }))                                                      \
 
+/* The CL is mapped write-combined, so write whole words instead of bytes. */
+static inline void
+cl_write_merged(uint8_t *restrict dst, const uint8_t *restrict a,
+                const uint8_t *restrict b, uint32_t size)
+{
+   uint32_t i = 0;
+   for (; i + 4 <= size; i += 4) {
+      uint32_t wa, wb;
+      memcpy(&wa, a + i, 4);
+      memcpy(&wb, b + i, 4);
+      wa |= wb;
+      memcpy(dst + i, &wa, 4);
+   }
+   for (; i < size; i++)
+      dst[i] = a[i] | b[i];
+}
+
 /* Macro for setting up and emit of a CL struct, where part of the setting up
  * comes from a prepacked buffer. So the use is similar to cl_emit, where you
  * set individual values, and the rest of values come from prepacked.
@@ -204,8 +221,8 @@ void v3dv_cl_ensure_space_with_branch(struct v3dv_cl *cl, uint32_t space);
                 struct v3dv_cl_out *cl_out = cl_start(cl);        \
                 uint8_t packed[cl_packet_length(packet)];         \
                 cl_packet_pack(packet)(cl, packed, &name);       \
-                for (int _i = 0; _i < cl_packet_length(packet); _i++) \
-                        ((uint8_t *)cl_out)[_i] = packed[_i] | (prepacked)[_i]; \
+                cl_write_merged((uint8_t *)cl_out, packed, prepacked, \
+                                cl_packet_length(packet));       \
                 cl_advance_and_end(cl, cl_packet_length(packet)); \
                 _loop_terminate = NULL;                          \
         }))                                                      \
