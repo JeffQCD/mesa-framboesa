@@ -586,6 +586,7 @@ struct choose_scoreboard {
         int last_thrsw_tick;
         int last_branch_tick;
         int last_setmsf_tick;
+        int last_vpm_read_tick;
         bool first_thrsw_emitted;
         bool last_thrsw_emitted;
         bool fixup_ldvary;
@@ -1451,6 +1452,15 @@ retry:
                 if (writes_too_soon_after_write(c->devinfo, scoreboard, n->inst))
                         continue;
 
+                /* Inputs and outputs may share the same VPM space, and with
+                 * other work using the VPM, a write right after a read may
+                 * land first, so the read returns the output instead. Leave
+                 * an instruction between them.
+                 */
+                if (c->devinfo->ver == 42 && v3d_qpu_writes_vpm(inst) &&
+                    scoreboard->tick - scoreboard->last_vpm_read_tick <= 1)
+                        continue;
+
                 /* "Before doing a TLB access a scoreboard wait must have been
                  *  done. This happens either on the first or last thread
                  *  switch, depending on a setting (scb_wait_on_first_thrsw) in
@@ -1786,6 +1796,9 @@ update_scoreboard_for_chosen(struct choose_scoreboard *scoreboard,
 
         if (inst->sig.ldvary)
                 scoreboard->last_ldvary_tick = scoreboard->tick;
+
+        if (v3d_qpu_reads_vpm(inst))
+                scoreboard->last_vpm_read_tick = scoreboard->tick;
 
         update_scoreboard_for_rf0_flops(scoreboard, inst, devinfo);
 
@@ -3039,6 +3052,7 @@ v3d_qpu_schedule_instructions(struct v3d_compile *c)
         scoreboard.last_thrsw_tick = -10;
         scoreboard.last_branch_tick = -10;
         scoreboard.last_setmsf_tick = -10;
+        scoreboard.last_vpm_read_tick = -10;
         scoreboard.last_stallable_sfu_tick = -10;
         scoreboard.first_ldtmu_after_thrsw = true;
         scoreboard.last_implicit_rf0_write_tick = - 10;
