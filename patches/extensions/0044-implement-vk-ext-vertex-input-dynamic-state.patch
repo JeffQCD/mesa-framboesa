@@ -1,0 +1,689 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JeffQCD <143429883+JeffQCD@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 15:35:29 -0300
+Subject: [PATCH] v3dv: implement VK_EXT_vertex_input_dynamic_state
+
+The attribute records are already emitted at draw time, so we only need to
+fill them from the dynamic state instead of the pipeline.
+
+The only part of the vertex input state that is compiled into the shaders
+is the R/B swap for BGRA formats. The shaders read each attribute channel
+from the VPM using an index, so if the state is dynamic we provide the
+index of these channels as a uniform and we don't need shader variants.
+
+Generated-by: LLM
+---
+ docs/features.txt                      |  2 +-
+ src/broadcom/compiler/nir_to_vir.c     | 21 +++++-
+ src/broadcom/compiler/v3d_compiler.h   | 34 +++++++++
+ src/broadcom/vulkan/v3dv_cmd_buffer.c  | 34 +++++++++
+ src/broadcom/vulkan/v3dv_cmd_buffer.h  | 25 +++++++
+ src/broadcom/vulkan/v3dv_device.c      |  4 ++
+ src/broadcom/vulkan/v3dv_pipeline.c    | 29 ++++----
+ src/broadcom/vulkan/v3dv_pipeline.h    | 29 ++++++--
+ src/broadcom/vulkan/v3dv_uniforms.c    |  6 ++
+ src/broadcom/vulkan/v3dvx_cmd_buffer.c | 38 ++++++----
+ src/broadcom/vulkan/v3dvx_pipeline.c   | 96 +++++++++++++++++++++++---
+ src/broadcom/vulkan/v3dvx_private.h    |  3 +
+ 12 files changed, 277 insertions(+), 44 deletions(-)
+
+diff --git a/docs/features.txt b/docs/features.txt
+index 7cea736a328f3013d9e2ef04d7af44b4c7a695f7..9546458c16efb933d1f29ebad7bd77f41c7551ab 100644
+--- a/docs/features.txt
++++ b/docs/features.txt
+@@ -718,7 +718,7 @@ Khronos extensions that are not part of any Vulkan version:
+   VK_EXT_vertex_address_binding_unrestricted            DONE (radv)
+   VK_EXT_vertex_attribute_divisor                       DONE (anv, dzn, hasvk, hk, kk, lvp, nvk, panvk, pvr, radv, tu, v3dv, vn)
+   VK_EXT_vertex_attribute_robustness                    DONE (kk, panvk, vn)
+-  VK_EXT_vertex_input_dynamic_state                     DONE (anv, hk, lvp, nvk, panvk, radv, tu, vn)
++  VK_EXT_vertex_input_dynamic_state                     DONE (anv, hk, lvp, nvk, panvk, radv, tu, v3dv, vn)
+   VK_EXT_ycbcr_image_arrays                             DONE (anv, hasvk, hk, lvp, nvk, panvk/v10+, radv, vn)
+   VK_EXT_zero_initialize_device_memory                  DONE (lvp, nvk, panvk, pvr, radv, tu, vn)
+   VK_AMD_anti_lag                                       DONE (radv)
+diff --git a/src/broadcom/compiler/nir_to_vir.c b/src/broadcom/compiler/nir_to_vir.c
+index 16513a4cbafa203b4defcbcf65be5f22ec45a985..2611b299480f419ffde9d549a238d31966e4b136 100644
+--- a/src/broadcom/compiler/nir_to_vir.c
++++ b/src/broadcom/compiler/nir_to_vir.c
+@@ -2623,7 +2623,8 @@ ntq_setup_vs_inputs(struct v3d_compile *c)
+ 
+                 /* Handle BGRA inputs */
+                 if (start_component == 0 &&
+-                    c->vs_key->va_swap_rb_mask & (1 << var->data.location)) {
++                    (c->vs_key->va_dynamic_swap_rb ||
++                     c->vs_key->va_swap_rb_mask & (1 << var->data.location))) {
+                         c->vattr_sizes[loc] = MAX2(3, c->vattr_sizes[loc]);
+                 }
+         }
+@@ -3197,9 +3198,23 @@ ntq_emit_load_input(struct v3d_compile *c, nir_intrinsic_instr *instr)
+                       }
+                }
+ 
+-               index += nir_intrinsic_component(instr);
++               const bool dynamic_swap_rb =
++                      c->s->info.stage == MESA_SHADER_VERTEX &&
++                      c->vs_key->va_dynamic_swap_rb;
++
+                for (int i = 0; i < instr->num_components; i++) {
+-                      struct qreg vpm_offset = vir_uniform_ui(c, index++);
++                      const int comp = nir_intrinsic_component(instr) + i;
++                      struct qreg vpm_offset;
++                      if (dynamic_swap_rb && (comp == 0 || comp == 2)) {
++                             const uint32_t location =
++                                    nir_intrinsic_io_semantics(instr).location;
++                             vpm_offset =
++                                    vir_uniform(c, QUNIFORM_VPM_INPUT_INDEX,
++                                                v3d_vpm_input_index_data(index, comp,
++                                                                         location));
++                      } else {
++                             vpm_offset = vir_uniform_ui(c, index + comp);
++                      }
+                       ntq_store_def(c, &instr->def, i,
+                                     vir_LDVPMV_IN(c, vpm_offset));
+                 }
+diff --git a/src/broadcom/compiler/v3d_compiler.h b/src/broadcom/compiler/v3d_compiler.h
+index c82358f4e9b86ad68d598614fcc290a1206dd61c..3a4779e05d821b093bf254d4959c383abf7a32d6 100644
+--- a/src/broadcom/compiler/v3d_compiler.h
++++ b/src/broadcom/compiler/v3d_compiler.h
+@@ -303,6 +303,12 @@ enum quniform_contents {
+          */
+         QUNIFORM_FB_LAYERS,
+ 
++        /**
++         * Index in the VPM of a vertex attribute component, for shaders built
++         * with va_dynamic_swap_rb. See v3d_vpm_input_index_data().
++         */
++        QUNIFORM_VPM_INPUT_INDEX,
++
+         /**
+          * Current value of gl_ViewIndex for Multiview rendering.
+          */
+@@ -478,6 +484,29 @@ struct v3d_gs_key {
+         bool per_vertex_point_size;
+ };
+ 
++/* Data for QUNIFORM_VPM_INPUT_INDEX: the VPM index of component 0 of the
++ * attribute, the component to read and the attribute location.
++ */
++static inline uint32_t
++v3d_vpm_input_index_data(uint32_t base, uint32_t comp, uint32_t location)
++{
++        assert(base < 256 && comp < 4);
++        return base | comp << 8 | location << 16;
++}
++
++static inline uint32_t
++v3d_vpm_input_index(uint32_t data, uint32_t swap_rb_mask)
++{
++        const uint32_t base = data & 0xff;
++        const uint32_t comp = (data >> 8) & 0x3;
++        const uint32_t location = data >> 16;
++
++        if ((swap_rb_mask & (1u << location)) && comp != 1 && comp != 3)
++                return base + 2 - comp;
++
++        return base + comp;
++}
++
+ struct v3d_vs_key {
+         struct v3d_key base;
+ 
+@@ -490,6 +519,11 @@ struct v3d_vs_key {
+          */
+         uint32_t va_swap_rb_mask;
+ 
++        /* The attributes that need the R/B swap are not known when compiling,
++         * so the driver provides the VPM index of these channels as uniforms.
++         */
++        bool va_dynamic_swap_rb;
++
+         bool is_coord;
+         bool per_vertex_point_size;
+         bool clamp_color;
+diff --git a/src/broadcom/vulkan/v3dv_cmd_buffer.c b/src/broadcom/vulkan/v3dv_cmd_buffer.c
+index e5b31ee7bce40950124b0fa7c363f3330f6532eb..50661f061786b79e5b55a82dc20ec7229beaa01e 100644
+--- a/src/broadcom/vulkan/v3dv_cmd_buffer.c
++++ b/src/broadcom/vulkan/v3dv_cmd_buffer.c
+@@ -120,6 +120,10 @@ cmd_buffer_init(struct v3dv_cmd_buffer *cmd_buffer,
+    cmd_buffer->state.subpass_idx = -1;
+    cmd_buffer->state.meta.subpass_idx = -1;
+ 
++   cmd_buffer->vk.dynamic_graphics_state.vi = &cmd_buffer->state.vi;
++   cmd_buffer->state.meta.dynamic_graphics_state.vi =
++      &cmd_buffer->state.meta.vi;
++
+    cmd_buffer->status = V3DV_CMD_BUFFER_STATUS_INITIALIZED;
+ }
+ 
+@@ -2399,6 +2403,33 @@ emit_scissor(struct v3dv_cmd_buffer *cmd_buffer)
+    BITSET_CLEAR(vk_dyn->dirty, MESA_VK_DYNAMIC_VP_SCISSORS);
+ }
+ 
++/* Returns true if the uniforms of the vertex shaders need an update */
++static bool
++update_vertex_input_state(struct v3dv_cmd_buffer *cmd_buffer)
++{
++   struct v3dv_pipeline *pipeline = cmd_buffer->state.gfx.pipeline;
++   struct vk_dynamic_graphics_state *dyn =
++      &cmd_buffer->vk.dynamic_graphics_state;
++
++   if (!pipeline->dynamic_vertex_input)
++      return false;
++
++   if (!(cmd_buffer->state.dirty & V3DV_CMD_DIRTY_PIPELINE) &&
++       !BITSET_TEST(dyn->dirty, MESA_VK_DYNAMIC_VI)) {
++      return false;
++   }
++
++   const uint32_t old_swap_rb_mask = cmd_buffer->state.vertex_input.swap_rb_mask;
++
++   v3d_X((&cmd_buffer->device->devinfo),
++         cmd_buffer_update_vertex_input)(cmd_buffer);
++
++   BITSET_CLEAR(dyn->dirty, MESA_VK_DYNAMIC_VI);
++   cmd_buffer->state.dirty |= V3DV_CMD_DIRTY_VERTEX_BUFFER;
++
++   return cmd_buffer->state.vertex_input.swap_rb_mask != old_swap_rb_mask;
++}
++
+ static bool
+ update_gfx_uniform_state(struct v3dv_cmd_buffer *cmd_buffer)
+ {
+@@ -2410,6 +2441,7 @@ update_gfx_uniform_state(struct v3dv_cmd_buffer *cmd_buffer)
+     */
+    struct v3dv_pipeline *pipeline = cmd_buffer->state.gfx.pipeline;
+    assert(pipeline);
++   const bool has_new_swap_rb = update_vertex_input_state(cmd_buffer);
+    uint32_t dirty = cmd_buffer->state.dirty;
+    struct vk_dynamic_graphics_state *dyn =
+       &cmd_buffer->vk.dynamic_graphics_state;
+@@ -2419,6 +2451,7 @@ update_gfx_uniform_state(struct v3dv_cmd_buffer *cmd_buffer)
+                 V3DV_CMD_DIRTY_PUSH_CONSTANTS |
+                 V3DV_CMD_DIRTY_DESCRIPTOR_SETS |
+                 V3DV_CMD_DIRTY_VIEW_INDEX)) ||
++      has_new_swap_rb ||
+       BITSET_TEST(dyn->dirty, MESA_VK_DYNAMIC_VP_VIEWPORTS) ||
+       (pipeline->blend.use_software &&
+        BITSET_TEST(dyn->dirty, MESA_VK_DYNAMIC_CB_BLEND_CONSTANTS));
+@@ -2500,6 +2533,7 @@ update_gfx_uniform_state(struct v3dv_cmd_buffer *cmd_buffer)
+       (cmd_buffer->state.dirty_push_constants_stages & VK_SHADER_STAGE_VERTEX_BIT);
+ 
+    const bool needs_vs_update = has_new_viewport ||
++                                has_new_swap_rb ||
+                                 has_new_view_index ||
+                                 has_new_pipeline ||
+                                 has_new_push_constants_vs ||
+diff --git a/src/broadcom/vulkan/v3dv_cmd_buffer.h b/src/broadcom/vulkan/v3dv_cmd_buffer.h
+index 330e6fe56f939fec708f02334a0fdf95fbb3caac..7dcd46743ecdfa7a76e2e8072bfe7718ab5764e9 100644
+--- a/src/broadcom/vulkan/v3dv_cmd_buffer.h
++++ b/src/broadcom/vulkan/v3dv_cmd_buffer.h
+@@ -424,6 +424,22 @@ struct v3dv_barrier_state {
+    VkAccessFlags2 bcl_image_access;
+ };
+ 
++struct v3dv_vertex_input_state {
++   /* Like the fields with the same name in v3dv_pipeline */
++   struct v3dv_pipeline_vertex_attrib va[MAX_VERTEX_ATTRIBS];
++   uint32_t va_count;
++   uint8_t vertex_attrs[V3DV_GL_SHADER_STATE_ATTRIBUTE_RECORD_LENGTH *
++                        MAX_VERTEX_ATTRIBS];
++
++   /* Only valid if the attributes can't use the default values from the
++    * device. Otherwise its bo is NULL.
++    */
++   struct v3dv_cl_reloc default_attribute_values;
++
++   /* Attributes (by gl_vert_attrib) that need to swap the R/B channels */
++   uint32_t swap_rb_mask;
++};
++
+ struct v3dv_cmd_buffer_state {
+    struct v3dv_render_pass *pass;
+    struct v3dv_framebuffer *framebuffer;
+@@ -487,6 +503,14 @@ struct v3dv_cmd_buffer_state {
+ 
+    struct v3dv_vertex_binding vertex_bindings[MAX_VBS];
+ 
++   /* Storage for vk_dynamic_graphics_state::vi */
++   struct vk_vertex_input_state vi;
++
++   /* Attribute setup for pipelines with dynamic vertex input, computed from
++    * the state above for the shaders of the bound pipeline.
++    */
++   struct v3dv_vertex_input_state vertex_input;
++
+    struct {
+       VkBuffer buffer;
+       VkDeviceSize offset;
+@@ -553,6 +577,7 @@ struct v3dv_cmd_buffer_state {
+       VkRect2D render_area;
+ 
+       struct vk_dynamic_graphics_state dynamic_graphics_state;
++      struct vk_vertex_input_state vi;
+       struct v3dv_dynamic_state dynamic;
+ 
+       struct v3dv_cmd_pipeline_state gfx;
+diff --git a/src/broadcom/vulkan/v3dv_device.c b/src/broadcom/vulkan/v3dv_device.c
+index 85450b804212e95d7efbe33543a5ef16dc1c87cc..49f88e4187fde716340fed9b0ee0dc95f8bcfc8e 100644
+--- a/src/broadcom/vulkan/v3dv_device.c
++++ b/src/broadcom/vulkan/v3dv_device.c
+@@ -296,6 +296,7 @@ get_device_extensions(const struct v3dv_physical_device *device,
+       .EXT_texel_buffer_alignment           = true,
+       .EXT_tooling_info                     = true,
+       .EXT_vertex_attribute_divisor         = true,
++      .EXT_vertex_input_dynamic_state       = true,
+ #ifdef V3DV_USE_WSI_PLATFORM
+       .GOOGLE_display_timing = wsi_instance_supports_google_display_timing(device->vk.instance, &v3dv_instance->drirc.options),
+ #endif
+@@ -537,6 +538,9 @@ get_features(const struct v3dv_physical_device *physical_device,
+       .vertexAttributeInstanceRateDivisor = true,
+       .vertexAttributeInstanceRateZeroDivisor = false,
+ 
++      /* VK_EXT_vertex_input_dynamic_state */
++      .vertexInputDynamicState = true,
++
+       /* VK_KHR_performance_query */
+       .performanceCounterQueryPools = v3d_has_feature(physical_device, DRM_V3D_PARAM_SUPPORTS_PERFMON),
+       .performanceCounterMultipleQueryPools = false,
+diff --git a/src/broadcom/vulkan/v3dv_pipeline.c b/src/broadcom/vulkan/v3dv_pipeline.c
+index 409d879ec26c530e0ca7fd030b957b4bd1515f17..531a56b94f8a0ec5d13cfcbe5380bdd7fec308c3 100644
+--- a/src/broadcom/vulkan/v3dv_pipeline.c
++++ b/src/broadcom/vulkan/v3dv_pipeline.c
+@@ -2050,14 +2050,13 @@ pipeline_populate_v3d_vs_key(struct v3d_vs_key *key,
+    }
+ 
+    const VkPipelineVertexInputStateCreateInfo *vi_info =
+-      pCreateInfo->pVertexInputState;
+-   for (uint32_t i = 0; i < vi_info->vertexAttributeDescriptionCount; i++) {
++      pipeline->dynamic_vertex_input ? NULL : pCreateInfo->pVertexInputState;
++   key->va_dynamic_swap_rb = pipeline->dynamic_vertex_input;
++   for (uint32_t i = 0; vi_info && i < vi_info->vertexAttributeDescriptionCount; i++) {
+       const VkVertexInputAttributeDescription *desc =
+          &vi_info->pVertexAttributeDescriptions[i];
+       assert(desc->location < MAX_VERTEX_ATTRIBS);
+-      if (desc->format == VK_FORMAT_B8G8R8A8_UNORM ||
+-          desc->format == VK_FORMAT_A2R10G10B10_UINT_PACK32 ||
+-          desc->format == VK_FORMAT_A2R10G10B10_UNORM_PACK32) {
++      if (v3dv_vertex_format_needs_swap_rb(desc->format)) {
+          key->va_swap_rb_mask |= 1 << (VERT_ATTRIB_GENERIC0 + desc->location);
+       }
+    }
+@@ -3456,14 +3455,13 @@ pipeline_populate_graphics_key(struct v3dv_pipeline *pipeline,
+    }
+ 
+    const VkPipelineVertexInputStateCreateInfo *vi_info =
+-      pCreateInfo->pVertexInputState;
+-   for (uint32_t i = 0; i < vi_info->vertexAttributeDescriptionCount; i++) {
++      pipeline->dynamic_vertex_input ? NULL : pCreateInfo->pVertexInputState;
++   key->va_dynamic_swap_rb = pipeline->dynamic_vertex_input;
++   for (uint32_t i = 0; vi_info && i < vi_info->vertexAttributeDescriptionCount; i++) {
+       const VkVertexInputAttributeDescription *desc =
+          &vi_info->pVertexAttributeDescriptions[i];
+       assert(desc->location < MAX_VERTEX_ATTRIBS);
+-      if (desc->format == VK_FORMAT_B8G8R8A8_UNORM ||
+-          desc->format == VK_FORMAT_A2R10G10B10_UINT_PACK32 ||
+-          desc->format == VK_FORMAT_A2R10G10B10_UNORM_PACK32) {
++      if (v3dv_vertex_format_needs_swap_rb(desc->format)) {
+          key->va_swap_rb_mask |= 1 << (VERT_ATTRIB_GENERIC0 + desc->location);
+       }
+    }
+@@ -4392,6 +4390,9 @@ pipeline_init(struct v3dv_pipeline *pipeline,
+       return result;
+    }
+ 
++   pipeline->dynamic_vertex_input =
++      BITSET_TEST(pipeline_state.dynamic, MESA_VK_DYNAMIC_VI);
++
+    const struct vk_input_assembly_state *ia = pipeline_state.ia;
+    assert(ia);
+    pipeline->topology = vk_topology_to_mesa(ia->primitive_topology);
+@@ -4425,12 +4426,14 @@ pipeline_init(struct v3dv_pipeline *pipeline,
+       return result;
+    }
+ 
++   /* The application can provide an invalid pointer if the state is dynamic */
+    const VkPipelineVertexInputStateCreateInfo *vi_info =
+-      pCreateInfo->pVertexInputState;
++      pipeline->dynamic_vertex_input ? NULL : pCreateInfo->pVertexInputState;
+ 
+    const VkPipelineVertexInputDivisorStateCreateInfoEXT *vd_info =
+-      vk_find_struct_const(vi_info->pNext,
+-                           PIPELINE_VERTEX_INPUT_DIVISOR_STATE_CREATE_INFO_EXT);
++      vi_info ? vk_find_struct_const(vi_info->pNext,
++                                     PIPELINE_VERTEX_INPUT_DIVISOR_STATE_CREATE_INFO_EXT) :
++                NULL;
+ 
+    v3d_X((&device->devinfo), pipeline_pack_compile_state)(pipeline, vi_info, vd_info);
+ 
+diff --git a/src/broadcom/vulkan/v3dv_pipeline.h b/src/broadcom/vulkan/v3dv_pipeline.h
+index d649399aa89a86704c9ce1994be3ac2ffb8f976f..a75ba1ddb8b13777a8983bbcfb9539c6fea55836 100644
+--- a/src/broadcom/vulkan/v3dv_pipeline.h
++++ b/src/broadcom/vulkan/v3dv_pipeline.h
+@@ -77,6 +77,7 @@ struct v3dv_pipeline_key {
+    uint8_t snorm;
+    uint8_t tlb_unorm8;
+    uint32_t va_swap_rb_mask;
++   bool va_dynamic_swap_rb;
+    bool has_multiview;
+    bool line_smooth;
+ };
+@@ -335,6 +336,23 @@ struct v3dv_pipeline_executable_data {
+    char *qpu_str;
+ };
+ 
++struct v3dv_pipeline_vertex_attrib {
++   uint32_t binding;
++   uint32_t offset;
++   VkFormat vk_format;
++};
++
++/* The hardware can't swizzle vertex attributes, so for these formats we need
++ * to swap the R/B channels in the shader.
++ */
++static inline bool
++v3dv_vertex_format_needs_swap_rb(VkFormat format)
++{
++   return format == VK_FORMAT_B8G8R8A8_UNORM ||
++          format == VK_FORMAT_A2R10G10B10_UINT_PACK32 ||
++          format == VK_FORMAT_A2R10G10B10_UNORM_PACK32;
++}
++
+ struct v3dv_pipeline {
+    struct vk_object_base base;
+ 
+@@ -375,6 +393,11 @@ struct v3dv_pipeline {
+ 
+    bool negative_one_to_one;
+ 
++   /* Whether the vertex input state is set with vkCmdSetVertexInputEXT. In
++    * that case vb, va and vertex_attrs below are not used.
++    */
++   bool dynamic_vertex_input;
++
+    /* Indexed by vertex binding. */
+    struct v3dv_pipeline_vertex_binding {
+       uint32_t instance_divisor;
+@@ -386,11 +409,7 @@ struct v3dv_pipeline {
+     * later. The array must be indexed by driver location, since that is the
+     * order in which we need to emit the attributes.
+     */
+-   struct v3dv_pipeline_vertex_attrib {
+-      uint32_t binding;
+-      uint32_t offset;
+-      VkFormat vk_format;
+-   } va[MAX_VERTEX_ATTRIBS];
++   struct v3dv_pipeline_vertex_attrib va[MAX_VERTEX_ATTRIBS];
+    uint32_t va_count;
+ 
+    enum mesa_prim topology;
+diff --git a/src/broadcom/vulkan/v3dv_uniforms.c b/src/broadcom/vulkan/v3dv_uniforms.c
+index dea9df116697e6161b3b69357a1c825900b28d71..4b4ec4cdbba1edea73be0d9eb87fb23bc1322ca2 100644
+--- a/src/broadcom/vulkan/v3dv_uniforms.c
++++ b/src/broadcom/vulkan/v3dv_uniforms.c
+@@ -653,6 +653,12 @@ v3dv_write_uniforms_wg_offsets(struct v3dv_cmd_buffer *cmd_buffer,
+          cl_aligned_u32(&uniforms, job->cmd_buffer->state.view_index);
+          break;
+ 
++      case QUNIFORM_VPM_INPUT_INDEX:
++         cl_aligned_u32(&uniforms,
++                        v3d_vpm_input_index(data,
++                                            cmd_buffer->state.vertex_input.swap_rb_mask));
++         break;
++
+       case QUNIFORM_NUM_WORK_GROUPS:
+          assert(job->type == V3DV_JOB_TYPE_GPU_CSD);
+          assert(job->csd.wg_count[data] > 0);
+diff --git a/src/broadcom/vulkan/v3dvx_cmd_buffer.c b/src/broadcom/vulkan/v3dvx_cmd_buffer.c
+index 5a60c715ef162e0bd6514bb4238bce872aaf14b5..1e8e89c1be8250a5450991c8d7061e95fe935775 100644
+--- a/src/broadcom/vulkan/v3dvx_cmd_buffer.c
++++ b/src/broadcom/vulkan/v3dvx_cmd_buffer.c
+@@ -2754,8 +2754,17 @@ v3dX(cmd_buffer_emit_gl_shader_state)(struct v3dv_cmd_buffer *cmd_buffer)
+       job->tmu_dirty_rcl |= prog_data_gs->base.tmu_dirty_rcl;
+    }
+ 
++   const struct v3dv_vertex_input_state *vertex_input =
++      pipeline->dynamic_vertex_input ? &state->vertex_input : NULL;
++   const struct v3dv_pipeline_vertex_attrib *va =
++      vertex_input ? vertex_input->va : pipeline->va;
++   const uint8_t *vertex_attrs =
++      vertex_input ? vertex_input->vertex_attrs : pipeline->vertex_attrs;
++   const uint32_t va_count =
++      vertex_input ? vertex_input->va_count : pipeline->va_count;
++
+    /* See GFXH-930 workaround below */
+-   uint32_t num_elements_to_emit = MAX2(pipeline->va_count, 1);
++   uint32_t num_elements_to_emit = MAX2(va_count, 1);
+ 
+    uint32_t shader_state_record_length =
+       cl_packet_length(GL_SHADER_STATE_RECORD);
+@@ -2807,10 +2816,12 @@ v3dX(cmd_buffer_emit_gl_shader_state)(struct v3dv_cmd_buffer *cmd_buffer)
+    }
+ 
+ #if V3D_VERSION == 42
+-   struct v3dv_bo *default_attribute_values =
+-      pipeline->default_attribute_values != NULL ?
+-      pipeline->default_attribute_values :
+-      pipeline->device->default_attribute_float;
++   struct v3dv_cl_reloc default_attribute_values =
++      v3dv_cl_address(pipeline->default_attribute_values != NULL ?
++                      pipeline->default_attribute_values :
++                      pipeline->device->default_attribute_float, 0);
++   if (vertex_input && vertex_input->default_attribute_values.bo)
++      default_attribute_values = vertex_input->default_attribute_values;
+ #endif
+ 
+ #if V3D_VERSION >= 71
+@@ -2862,8 +2873,7 @@ v3dX(cmd_buffer_emit_gl_shader_state)(struct v3dv_cmd_buffer *cmd_buffer)
+          shader.fragment_shader_uniforms_address = cmd_buffer->state.uniforms.fs;
+ 
+    #if V3D_VERSION == 42
+-         shader.address_of_default_attribute_values =
+-            v3dv_cl_address(default_attribute_values, 0);
++         shader.address_of_default_attribute_values = default_attribute_values;
+    #endif
+ 
+          shader.any_shader_reads_hardware_written_primitive_id =
+@@ -2882,13 +2892,13 @@ v3dX(cmd_buffer_emit_gl_shader_state)(struct v3dv_cmd_buffer *cmd_buffer)
+       cl_packet_length(GL_SHADER_STATE_ATTRIBUTE_RECORD);
+ 
+    uint32_t emitted_va_count = 0;
+-   for (uint32_t i = 0; emitted_va_count < pipeline->va_count; i++) {
++   for (uint32_t i = 0; emitted_va_count < va_count; i++) {
+       assert(i < MAX_VERTEX_ATTRIBS);
+ 
+-      if (pipeline->va[i].vk_format == VK_FORMAT_UNDEFINED)
++      if (va[i].vk_format == VK_FORMAT_UNDEFINED)
+          continue;
+ 
+-      const uint32_t binding = pipeline->va[i].binding;
++      const uint32_t binding = va[i].binding;
+ 
+       /* We store each vertex attribute in the array using its driver location
+        * as index.
+@@ -2898,12 +2908,12 @@ v3dX(cmd_buffer_emit_gl_shader_state)(struct v3dv_cmd_buffer *cmd_buffer)
+       struct v3dv_vertex_binding *c_vb = &cmd_buffer->state.vertex_bindings[binding];
+ 
+       cl_emit_with_prepacked(&job->indirect, GL_SHADER_STATE_ATTRIBUTE_RECORD,
+-                             &pipeline->vertex_attrs[i * packet_length], attr) {
++                             &vertex_attrs[i * packet_length], attr) {
+          if (c_vb->buffer) {
+             assert(c_vb->buffer->mem->bo);
+             attr.address = v3dv_cl_address(c_vb->buffer->mem->bo,
+                                            c_vb->buffer->mem_offset +
+-                                           pipeline->va[i].offset +
++                                           va[i].offset +
+                                            c_vb->offset);
+          } else {
+             assert(cmd_buffer->device->null_bo);
+@@ -2929,7 +2939,7 @@ v3dX(cmd_buffer_emit_gl_shader_state)(struct v3dv_cmd_buffer *cmd_buffer)
+          if (i == 0 && cs_uses_builtins && !cs_loaded_any) {
+             attr.number_of_values_read_by_coordinate_shader = 1;
+             cs_loaded_any = true;
+-         } else if (i == pipeline->va_count - 1 && !cs_loaded_any) {
++         } else if (i == va_count - 1 && !cs_loaded_any) {
+             attr.number_of_values_read_by_coordinate_shader = 1;
+             cs_loaded_any = true;
+          }
+@@ -2944,7 +2954,7 @@ v3dX(cmd_buffer_emit_gl_shader_state)(struct v3dv_cmd_buffer *cmd_buffer)
+       emitted_va_count++;
+    }
+ 
+-   if (pipeline->va_count == 0) {
++   if (va_count == 0) {
+       /* GFXH-930: At least one attribute must be enabled and read
+        * by CS and VS.  If we have no attributes being consumed by
+        * the shader, set up a dummy to be loaded into the VPM.
+diff --git a/src/broadcom/vulkan/v3dvx_pipeline.c b/src/broadcom/vulkan/v3dvx_pipeline.c
+index 085f94ce26fd5f4e16eddc2342394d15b73c995c..1e74d74f11074b336f25905e1122c250d2960169 100644
+--- a/src/broadcom/vulkan/v3dvx_pipeline.c
++++ b/src/broadcom/vulkan/v3dvx_pipeline.c
+@@ -654,19 +654,18 @@ get_attr_type(const struct util_format_description *desc)
+ }
+ 
+ static void
+-pack_shader_state_attribute_record(struct v3dv_pipeline *pipeline,
++pack_shader_state_attribute_record(uint8_t *vertex_attrs,
+                                    uint32_t index,
+-                                   const VkVertexInputAttributeDescription *vi_desc)
++                                   VkFormat format,
++                                   uint32_t instance_divisor)
+ {
+    const uint32_t packet_length =
+       cl_packet_length(GL_SHADER_STATE_ATTRIBUTE_RECORD);
+ 
+    const struct util_format_description *desc =
+-      vk_format_description(vi_desc->format);
++      vk_format_description(format);
+ 
+-   uint32_t binding = vi_desc->binding;
+-
+-   v3dvx_pack(&pipeline->vertex_attrs[index * packet_length],
++   v3dvx_pack(&vertex_attrs[index * packet_length],
+              GL_SHADER_STATE_ATTRIBUTE_RECORD, attr) {
+ 
+       /* vec_size == 0 means 4 */
+@@ -676,7 +675,7 @@ pack_shader_state_attribute_record(struct v3dv_pipeline *pipeline,
+       attr.normalized_int_type = desc->channel[0].normalized;
+       attr.read_as_int_uint = desc->channel[0].pure_integer;
+ 
+-      attr.instance_divisor = MIN2(pipeline->vb[binding].instance_divisor,
++      attr.instance_divisor = MIN2(instance_divisor,
+                                    V3D_MAX_VERTEX_ATTRIB_DIVISOR);
+       attr.type = get_attr_type(desc);
+    }
+@@ -690,6 +689,10 @@ v3dX(pipeline_pack_compile_state)(struct v3dv_pipeline *pipeline,
+    pack_shader_state_record(pipeline);
+    pack_vcm_cache_size(pipeline);
+ 
++   /* Dynamic vertex input, see cmd_buffer_update_vertex_input */
++   if (!vi_info)
++      return;
++
+    pipeline->vb_count = vi_info->vertexBindingDescriptionCount;
+    for (uint32_t i = 0; i < vi_info->vertexBindingDescriptionCount; i++) {
+       const VkVertexInputBindingDescription *desc =
+@@ -730,13 +733,90 @@ v3dX(pipeline_pack_compile_state)(struct v3dv_pipeline *pipeline,
+          pipeline->va[driver_location].binding = desc->binding;
+          pipeline->va[driver_location].vk_format = desc->format;
+ 
+-         pack_shader_state_attribute_record(pipeline, driver_location, desc);
++         pack_shader_state_attribute_record(pipeline->vertex_attrs,
++                                            driver_location, desc->format,
++                                            pipeline->vb[desc->binding].instance_divisor);
+ 
+          pipeline->va_count++;
+       }
+    }
+ }
+ 
++/* Equivalent to the vertex input part of pipeline_pack_compile_state for the
++ * state set with vkCmdSetVertexInputEXT.
++ */
++void
++v3dX(cmd_buffer_update_vertex_input)(struct v3dv_cmd_buffer *cmd_buffer)
++{
++   const struct vk_vertex_input_state *vi =
++      cmd_buffer->vk.dynamic_graphics_state.vi;
++   const struct v3dv_pipeline *pipeline = cmd_buffer->state.gfx.pipeline;
++   const struct v3d_vs_prog_data *prog_data_vs =
++      pipeline->shared_data->variants[BROADCOM_SHADER_VERTEX]->prog_data.vs;
++   struct v3dv_vertex_input_state *state = &cmd_buffer->state.vertex_input;
++
++   memset(state->va, 0, sizeof(state->va));
++   state->va_count = 0;
++   state->swap_rb_mask = 0;
++   state->default_attribute_values = (struct v3dv_cl_reloc) { NULL, 0 };
++
++   UNUSED bool needs_default_values = false;
++   u_foreach_bit(i, vi->attributes_valid) {
++      const struct vk_vertex_attribute_state *attr = &vi->attributes[i];
++      const struct vk_vertex_binding_state *binding =
++         &vi->bindings[attr->binding];
++      const uint32_t location = i + VERT_ATTRIB_GENERIC0;
++      const uint32_t driver_location =
++         prog_data_vs->driver_location_map[location];
++
++      if (driver_location == -1)
++         continue;
++
++      assert(driver_location < MAX_VERTEX_ATTRIBS);
++      state->va[driver_location].offset = attr->offset;
++      state->va[driver_location].binding = attr->binding;
++      state->va[driver_location].vk_format = attr->format;
++      state->va_count++;
++
++      pack_shader_state_attribute_record(state->vertex_attrs, driver_location,
++                                         attr->format,
++                                         binding->input_rate == VK_VERTEX_INPUT_RATE_INSTANCE ?
++                                         binding->divisor : 0);
++
++      if (v3dv_vertex_format_needs_swap_rb(attr->format))
++         state->swap_rb_mask |= 1u << location;
++
++      /* The default values from the device have 1.0 in W */
++      if (prog_data_vs->vattr_sizes[driver_location] == 4 &&
++          vk_format_is_int(attr->format) &&
++          vk_format_get_nr_components(attr->format) < 4) {
++         needs_default_values = true;
++      }
++   }
++
++#if V3D_VERSION == 42
++   if (!needs_default_values)
++      return;
++
++   struct v3dv_job *job = cmd_buffer->state.job;
++   v3dv_cl_ensure_space(&job->indirect, MAX_VERTEX_ATTRIBS * 16, 32);
++   v3dv_return_if_oom(cmd_buffer, NULL);
++
++   state->default_attribute_values = v3dv_cl_get_address(&job->indirect);
++
++   struct v3dv_cl_out *values = cl_start(&job->indirect);
++   for (uint32_t i = 0; i < MAX_VERTEX_ATTRIBS; i++) {
++      const VkFormat format = state->va[i].vk_format;
++      cl_aligned_u32(&values, 0);
++      cl_aligned_u32(&values, 0);
++      cl_aligned_u32(&values, 0);
++      cl_aligned_u32(&values, format != VK_FORMAT_UNDEFINED &&
++                              vk_format_is_int(format) ? 1 : fui(1.0f));
++   }
++   cl_end(&job->indirect, values);
++#endif
++}
++
+ /* @pipeline can be NULL. In that case we assume the most common case. For
+  * example, for v42 we assume in that case that all the attributes have a
+  * float format (we only create an all-float BO once and we reuse it with all
+diff --git a/src/broadcom/vulkan/v3dvx_private.h b/src/broadcom/vulkan/v3dvx_private.h
+index b64b3b73f86caf0830085805da8648b0387d8e72..4a89c9a390f10777bd162003cb8b674c08931d01 100644
+--- a/src/broadcom/vulkan/v3dvx_private.h
++++ b/src/broadcom/vulkan/v3dvx_private.h
+@@ -278,6 +278,9 @@ v3dX(pipeline_pack_compile_state)(struct v3dv_pipeline *pipeline,
+                                   const VkPipelineVertexInputStateCreateInfo *vi_info,
+                                   const VkPipelineVertexInputDivisorStateCreateInfoEXT *vd_info);
+ 
++void
++v3dX(cmd_buffer_update_vertex_input)(struct v3dv_cmd_buffer *cmd_buffer);
++
+ struct v3dv_bo *
+ v3dX(create_default_attribute_values)(struct v3dv_device *device,
+                                       struct v3dv_pipeline *pipeline);

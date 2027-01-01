@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JeffQCD <143429883+JeffQCD@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 07:56:54 -0300
+Subject: [PATCH] v3dv: remember the BOs added recently to a job
+
+Every address we emit adds its BO to the job, and most of them are the
+same few BOs over and over. Keep the last ones in a small table so we
+can skip the search in the set.
+
+Generated-by: LLM
+---
+ src/broadcom/vulkan/v3dv_cmd_buffer.c | 6 ++++++
+ src/broadcom/vulkan/v3dv_cmd_buffer.h | 5 +++++
+ 2 files changed, 11 insertions(+)
+
+diff --git a/src/broadcom/vulkan/v3dv_cmd_buffer.c b/src/broadcom/vulkan/v3dv_cmd_buffer.c
+index 19db25c13316c9c88bc9d2edac68ddb0a5d0fa75..e5b31ee7bce40950124b0fa7c363f3330f6532eb 100644
+--- a/src/broadcom/vulkan/v3dv_cmd_buffer.c
++++ b/src/broadcom/vulkan/v3dv_cmd_buffer.c
+@@ -59,6 +59,12 @@ v3dv_job_add_bo(struct v3dv_job *job, struct v3dv_bo *bo)
+    if (!bo)
+       return;
+ 
++   struct v3dv_bo **recent =
++      &job->recent_bos[bo->handle % ARRAY_SIZE(job->recent_bos)];
++   if (*recent == bo)
++      return;
++   *recent = bo;
++
+    if (job->bo_handle_mask & bo->handle_bit) {
+       if (_mesa_set_search(job->bos, bo))
+          return;
+diff --git a/src/broadcom/vulkan/v3dv_cmd_buffer.h b/src/broadcom/vulkan/v3dv_cmd_buffer.h
+index 70c21f327ce561d95f273aef123fddf151fe5ea8..330e6fe56f939fec708f02334a0fdf95fbb3caac 100644
+--- a/src/broadcom/vulkan/v3dv_cmd_buffer.h
++++ b/src/broadcom/vulkan/v3dv_cmd_buffer.h
+@@ -216,6 +216,11 @@ struct v3dv_job {
+    uint32_t bo_count;
+    uint64_t bo_handle_mask;
+ 
++   /* BOs known to be in the set, indexed by the low bits of their handle, to
++    * skip the search for the few BOs that are added again and again.
++    */
++   struct v3dv_bo *recent_bos[16];
++
+    struct v3dv_bo *tile_alloc;
+    struct v3dv_bo *tile_state;
+ 

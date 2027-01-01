@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JeffQCD <143429883+JeffQCD@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 19:30:04 -0300
+Subject: [PATCH] v3dv: honor the sample mask without multisampling
+
+The hardware needs the mask to be 0xf or 0x0 if multisampling is disabled, so
+we were always using 0xf and ignoring pSampleMask. But the mask also applies
+to the only sample of these pipelines: if its bit is not set then nothing
+should be drawn. Expand that bit to the mask that the hardware expects.
+
+Generated-by: LLM
+---
+ src/broadcom/vulkan/v3dv_pipeline.c | 13 +++++++------
+ 1 file changed, 7 insertions(+), 6 deletions(-)
+
+diff --git a/src/broadcom/vulkan/v3dv_pipeline.c b/src/broadcom/vulkan/v3dv_pipeline.c
+index 531a56b94f8a0ec5d13cfcbe5380bdd7fec308c3..18343cedbe2d1ea14bd92dc7c36a75c62eebb032 100644
+--- a/src/broadcom/vulkan/v3dv_pipeline.c
++++ b/src/broadcom/vulkan/v3dv_pipeline.c
+@@ -4182,14 +4182,15 @@ static void
+ pipeline_set_sample_mask(struct v3dv_pipeline *pipeline,
+                          const struct vk_multisample_state *ms)
+ {
+-   pipeline->sample_mask = (1 << V3D_MAX_SAMPLES) - 1;
++   const uint32_t all_samples = (1 << V3D_MAX_SAMPLES) - 1;
+ 
+-   /* Ignore pSampleMask if we are not enabling multisampling. The hardware
+-    * requires this to be 0xf or 0x0 if using a single sample.
++   pipeline->sample_mask = ms ? ms->sample_mask & all_samples : all_samples;
++
++   /* The hardware requires the mask to be 0xf or 0x0 if we are not enabling
++    * multisampling, so in that case we expand the bit of the only sample.
+     */
+-   if (ms && ms->rasterization_samples > VK_SAMPLE_COUNT_1_BIT) {
+-      pipeline->sample_mask &= ms->sample_mask;
+-   }
++   if (!ms || ms->rasterization_samples == VK_SAMPLE_COUNT_1_BIT)
++      pipeline->sample_mask = (pipeline->sample_mask & 1) ? all_samples : 0;
+ }
+ 
+ static void

@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JeffQCD <143429883+JeffQCD@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 07:56:54 -0300
+Subject: [PATCH] broadcom/compiler: do not write the VPM right after reading
+ it
+
+Vertex shader inputs and outputs may share the same VPM space on V3D 4.2.
+If a VPM write comes in the instruction right after a VPM read and other
+work is using the VPM (seen with geometry shaders in another process),
+the read can return the value that was just written.
+
+Seen as rare flakes in dEQP-VK.synchronization2.*_read_vertex_input.*,
+where the w component of an attribute came back as gl_PointSize. Leaving
+one instruction in between fixes it.
+
+Generated-by: LLM
+---
+ src/broadcom/compiler/qpu_schedule.c | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+diff --git a/src/broadcom/compiler/qpu_schedule.c b/src/broadcom/compiler/qpu_schedule.c
+index dbf047a7ad3d789732fe73c452a40f826766b68e..b474d08cf6ddcaa9d04fca993207567e1b426143 100644
+--- a/src/broadcom/compiler/qpu_schedule.c
++++ b/src/broadcom/compiler/qpu_schedule.c
+@@ -586,6 +586,7 @@ struct choose_scoreboard {
+         int last_thrsw_tick;
+         int last_branch_tick;
+         int last_setmsf_tick;
++        int last_vpm_read_tick;
+         bool first_thrsw_emitted;
+         bool last_thrsw_emitted;
+         bool fixup_ldvary;
+@@ -1451,6 +1452,15 @@ retry:
+                 if (writes_too_soon_after_write(c->devinfo, scoreboard, n->inst))
+                         continue;
+ 
++                /* Inputs and outputs may share the same VPM space, and with
++                 * other work using the VPM, a write right after a read may
++                 * land first, so the read returns the output instead. Leave
++                 * an instruction between them.
++                 */
++                if (c->devinfo->ver == 42 && v3d_qpu_writes_vpm(inst) &&
++                    scoreboard->tick - scoreboard->last_vpm_read_tick <= 1)
++                        continue;
++
+                 /* "Before doing a TLB access a scoreboard wait must have been
+                  *  done. This happens either on the first or last thread
+                  *  switch, depending on a setting (scb_wait_on_first_thrsw) in
+@@ -1787,6 +1797,9 @@ update_scoreboard_for_chosen(struct choose_scoreboard *scoreboard,
+         if (inst->sig.ldvary)
+                 scoreboard->last_ldvary_tick = scoreboard->tick;
+ 
++        if (v3d_qpu_reads_vpm(inst))
++                scoreboard->last_vpm_read_tick = scoreboard->tick;
++
+         update_scoreboard_for_rf0_flops(scoreboard, inst, devinfo);
+ 
+         update_scoreboard_tmu_tracking(scoreboard, qinst);
+@@ -3039,6 +3052,7 @@ v3d_qpu_schedule_instructions(struct v3d_compile *c)
+         scoreboard.last_thrsw_tick = -10;
+         scoreboard.last_branch_tick = -10;
+         scoreboard.last_setmsf_tick = -10;
++        scoreboard.last_vpm_read_tick = -10;
+         scoreboard.last_stallable_sfu_tick = -10;
+         scoreboard.first_ldtmu_after_thrsw = true;
+         scoreboard.last_implicit_rf0_write_tick = - 10;

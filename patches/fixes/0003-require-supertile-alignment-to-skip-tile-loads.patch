@@ -1,0 +1,141 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JeffQCD <143429883+JeffQCD@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 13:20:16 -0300
+Subject: [PATCH] v3dv: require supertile alignment to skip tile loads
+
+Generated-by: LLM
+---
+ src/broadcom/vulkan/v3dv_cmd_buffer.c | 70 +++++++++++++++++----------
+ src/broadcom/vulkan/v3dv_cmd_buffer.h |  5 ++
+ src/broadcom/vulkan/v3dv_pass.c       | 14 ++++++
+ 3 files changed, 63 insertions(+), 26 deletions(-)
+
+diff --git a/src/broadcom/vulkan/v3dv_cmd_buffer.c b/src/broadcom/vulkan/v3dv_cmd_buffer.c
+index 3680acbcd03adf6a00f23479af5bb8b559f507ed..44cb644377d8d8aef270518bcf49d8706c7d361c 100644
+--- a/src/broadcom/vulkan/v3dv_cmd_buffer.c
++++ b/src/broadcom/vulkan/v3dv_cmd_buffer.c
+@@ -352,6 +352,43 @@ cmd_buffer_can_merge_subpass(struct v3dv_cmd_buffer *cmd_buffer,
+    return state->pass->subpasses[subpass_idx].can_merge_with_previous;
+ }
+ 
++/* Computes the size (in tiles) of the supertiles used to render a frame with
++ * the given size (in tiles).
++ */
++void
++v3dv_choose_supertile_size(uint32_t draw_tiles_x,
++                           uint32_t draw_tiles_y,
++                           uint32_t *supertile_width,
++                           uint32_t *supertile_height)
++{
++   /* Size up our supertiles until we get under the limit */
++   *supertile_width = 1;
++   *supertile_height = 1;
++   for (;;) {
++      const uint32_t frame_width_in_supertiles =
++         DIV_ROUND_UP(draw_tiles_x, *supertile_width);
++      const uint32_t frame_height_in_supertiles =
++         DIV_ROUND_UP(draw_tiles_y, *supertile_height);
++      const uint32_t num_supertiles = frame_width_in_supertiles *
++                                      frame_height_in_supertiles;
++
++      /* While the hardware allows up to V3D_MAX_SUPERTILES, it doesn't allow
++       * 1xV3D_MAX_SUPERTILES or V3D_MAX_SUPERTILESx1 frame configurations; in
++       * these cases we need to increase the supertile size.
++       */
++      if (frame_width_in_supertiles < V3D_MAX_SUPERTILES &&
++          frame_height_in_supertiles < V3D_MAX_SUPERTILES &&
++          num_supertiles <= V3D_MAX_SUPERTILES) {
++         break;
++      }
++
++      if (*supertile_width < *supertile_height)
++         (*supertile_width)++;
++      else
++         (*supertile_height)++;
++   }
++}
++
+ /**
+  * Computes and sets the job frame tiling information required to setup frame
+  * binning and rendering.
+@@ -418,32 +455,13 @@ job_compute_frame_tiling(struct v3dv_job *job,
+    tiling->draw_tiles_x = DIV_ROUND_UP(width, tiling->tile_width);
+    tiling->draw_tiles_y = DIV_ROUND_UP(height, tiling->tile_height);
+ 
+-   /* Size up our supertiles until we get under the limit */
+-   tiling->supertile_width = 1;
+-   tiling->supertile_height = 1;
+-   for (;;) {
+-      tiling->frame_width_in_supertiles =
+-         DIV_ROUND_UP(tiling->draw_tiles_x, tiling->supertile_width);
+-      tiling->frame_height_in_supertiles =
+-         DIV_ROUND_UP(tiling->draw_tiles_y, tiling->supertile_height);
+-      const uint32_t num_supertiles = tiling->frame_width_in_supertiles *
+-                                      tiling->frame_height_in_supertiles;
+-
+-      /* While the hardware allows up to V3D_MAX_SUPERTILES, it doesn't allow
+-       * 1xV3D_MAX_SUPERTILES or V3D_MAX_SUPERTILESx1 frame configurations; in
+-       * these cases we need to increase the supertile size.
+-       */
+-      if (tiling->frame_width_in_supertiles < V3D_MAX_SUPERTILES &&
+-          tiling->frame_height_in_supertiles < V3D_MAX_SUPERTILES &&
+-          num_supertiles <= V3D_MAX_SUPERTILES) {
+-         break;
+-      }
+-
+-      if (tiling->supertile_width < tiling->supertile_height)
+-         tiling->supertile_width++;
+-      else
+-         tiling->supertile_height++;
+-   }
++   v3dv_choose_supertile_size(tiling->draw_tiles_x, tiling->draw_tiles_y,
++                              &tiling->supertile_width,
++                              &tiling->supertile_height);
++   tiling->frame_width_in_supertiles =
++      DIV_ROUND_UP(tiling->draw_tiles_x, tiling->supertile_width);
++   tiling->frame_height_in_supertiles =
++      DIV_ROUND_UP(tiling->draw_tiles_y, tiling->supertile_height);
+ 
+    return tiling;
+ }
+diff --git a/src/broadcom/vulkan/v3dv_cmd_buffer.h b/src/broadcom/vulkan/v3dv_cmd_buffer.h
+index ef18624d0d2fe798f30c6bcdef60aec8b71f428b..4febc732bb42af141a03b42dbd9766639e909a2b 100644
+--- a/src/broadcom/vulkan/v3dv_cmd_buffer.h
++++ b/src/broadcom/vulkan/v3dv_cmd_buffer.h
+@@ -301,6 +301,11 @@ void v3dv_job_destroy(struct v3dv_job *job);
+ void v3dv_job_add_bo(struct v3dv_job *job, struct v3dv_bo *bo);
+ void v3dv_job_add_bo_unchecked(struct v3dv_job *job, struct v3dv_bo *bo);
+ 
++void v3dv_choose_supertile_size(uint32_t draw_tiles_x,
++                                uint32_t draw_tiles_y,
++                                uint32_t *supertile_width,
++                                uint32_t *supertile_height);
++
+ void v3dv_job_start_frame(struct v3dv_job *job,
+                           uint32_t width,
+                           uint32_t height,
+diff --git a/src/broadcom/vulkan/v3dv_pass.c b/src/broadcom/vulkan/v3dv_pass.c
+index 28836c40dcf24a1adaabeda542681f14f8948fcc..ecdaaab8f2e495bf9193ce426854bf78a770b959 100644
+--- a/src/broadcom/vulkan/v3dv_pass.c
++++ b/src/broadcom/vulkan/v3dv_pass.c
+@@ -678,6 +678,20 @@ v3dv_subpass_area_is_tile_aligned(struct v3dv_device *device,
+ 
+    const VkExtent2D granularity = subpass->tile_size[subpass->msaa];
+ 
++   /* We don't emit individual tiles but supertiles, so if the area starts in
++    * the middle of one we also write tiles that are outside the area. This is
++    * not a problem at the other end because the frame ends with the area.
++    */
++   uint32_t supertile_width, supertile_height;
++   v3dv_choose_supertile_size(
++      DIV_ROUND_UP(area->offset.x + area->extent.width, granularity.width),
++      DIV_ROUND_UP(area->offset.y + area->extent.height, granularity.height),
++      &supertile_width, &supertile_height);
++   if (area->offset.x % (granularity.width * supertile_width) != 0 ||
++       area->offset.y % (granularity.height * supertile_height) != 0) {
++      return false;
++   }
++
+    return area->offset.x % granularity.width == 0 &&
+           area->offset.y % granularity.height == 0 &&
+          (area->extent.width % granularity.width == 0 ||

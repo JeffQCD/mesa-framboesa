@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JeffQCD <143429883+JeffQCD@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 12:30:02 -0300
+Subject: [PATCH] broadcom/compiler: fix logic ops on signed render targets
+
+We masked the result to the size of the component, which turns negative
+values into large positive ones that the render target then clamps to
+the maximum. Signed results are already sign-extended and always fit.
+
+Generated-by: LLM
+---
+ src/broadcom/compiler/v3d_nir_lower_logic_ops.c | 12 ++++++++----
+ 1 file changed, 8 insertions(+), 4 deletions(-)
+
+diff --git a/src/broadcom/compiler/v3d_nir_lower_logic_ops.c b/src/broadcom/compiler/v3d_nir_lower_logic_ops.c
+index cfd153a86ad224f383d9a1346d24fba7c3e97a6e..7a48e6924732d3378cb1e13f83d1de91a6487d08 100644
+--- a/src/broadcom/compiler/v3d_nir_lower_logic_ops.c
++++ b/src/broadcom/compiler/v3d_nir_lower_logic_ops.c
+@@ -207,6 +207,9 @@ v3d_emit_logic_op_raw(struct v3d_compile *c, nir_builder *b,
+                       int rt, int sample)
+ {
+         const uint8_t *fmt_swz = v3d_get_format_swizzle_for_rt(c, rt);
++        const enum pipe_format format = c->fs_key->color_fmt[rt].format;
++        const bool is_signed = util_format_is_pure_sint(format) ||
++                               util_format_is_snorm(format);
+ 
+         nir_def *op_res[4];
+         for (int i = 0; i < 4; i++) {
+@@ -217,13 +220,14 @@ v3d_emit_logic_op_raw(struct v3d_compile *c, nir_builder *b,
+ 
+                 /* We configure our integer RTs to clamp, so we need to ignore
+                  * result bits that don't fit in the destination RT component
+-                 * size.
++                 * size. Signed operands are sign-extended, so the result is
++                 * too and it always fits: masking it would turn negative
++                 * values into large positive ones.
+                  */
+                 uint32_t bits =
+                         util_format_get_component_bits(
+-                                c->fs_key->color_fmt[rt].format,
+-                                UTIL_FORMAT_COLORSPACE_RGB, i);
+-                if (bits > 0 && bits < 32) {
++                                format, UTIL_FORMAT_COLORSPACE_RGB, i);
++                if (!is_signed && bits > 0 && bits < 32) {
+                         op_res[i] =
+                                 nir_iand_imm(b, op_res[i], (1u << bits) - 1);
+                 }

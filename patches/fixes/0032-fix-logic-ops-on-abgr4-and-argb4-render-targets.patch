@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JeffQCD <143429883+JeffQCD@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 12:51:46 -0300
+Subject: [PATCH] broadcom/compiler: fix logic ops on ABGR4 and ARGB4 render
+ targets
+
+Tile loads and stores already reverse the channels of these formats, so
+the colors we read from the TLB are in RGBA order. We were applying the
+format swizzle again, which mixed up the channels.
+
+Generated-by: LLM
+---
+ src/broadcom/compiler/v3d_nir_lower_logic_ops.c | 13 ++++++++++---
+ 1 file changed, 10 insertions(+), 3 deletions(-)
+
+diff --git a/src/broadcom/compiler/v3d_nir_lower_logic_ops.c b/src/broadcom/compiler/v3d_nir_lower_logic_ops.c
+index 295fea79ea0cf43e3621865fa9ff7d444d6d11b2..098b9ad9ce681e354a9684cba98b3ca1aeb19e21 100644
+--- a/src/broadcom/compiler/v3d_nir_lower_logic_ops.c
++++ b/src/broadcom/compiler/v3d_nir_lower_logic_ops.c
+@@ -188,17 +188,24 @@ static const uint8_t *
+ v3d_get_format_swizzle_for_rt(struct v3d_compile *c, int rt)
+ {
+         static const uint8_t ident[4] = { 0, 1, 2, 3 };
++        const uint8_t *swizzle = c->fs_key->color_fmt[rt].swizzle;
+ 
+         /* We will automatically swap R and B channels for BGRA formats
+          * on tile loads and stores (see 'swap_rb' field in v3d_resource) so
+          * we want to treat these surfaces as if they were regular RGBA formats.
+          */
+-        if (c->fs_key->color_fmt[rt].swizzle[0] == 2 &&
++        if (swizzle[0] == 2 &&
+             c->fs_key->color_fmt[rt].format != PIPE_FORMAT_B5G6R5_UNORM) {
+                 return ident;
+-        } else {
+-                return  c->fs_key->color_fmt[rt].swizzle;
+         }
++
++        /* The same goes for formats with alpha in the first channel (ABGR4 and
++         * ARGB4 in Vulkan), which use the 'channel_reverse' field.
++         */
++        if (swizzle[0] == 1 || swizzle[0] == 3)
++                return ident;
++
++        return swizzle;
+ }
+ 
+ static nir_def *

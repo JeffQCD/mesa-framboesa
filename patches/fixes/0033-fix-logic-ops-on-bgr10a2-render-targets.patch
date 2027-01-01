@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JeffQCD <143429883+JeffQCD@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 12:51:47 -0300
+Subject: [PATCH] broadcom/compiler: fix logic ops on BGR10A2 render targets
+
+Only RGB10A2 was packed with 10 bits per channel. BGR10A2 used the 8-bit
+path and lost precision.
+
+Generated-by: LLM
+---
+ src/broadcom/compiler/v3d_nir_lower_logic_ops.c | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/src/broadcom/compiler/v3d_nir_lower_logic_ops.c b/src/broadcom/compiler/v3d_nir_lower_logic_ops.c
+index 098b9ad9ce681e354a9684cba98b3ca1aeb19e21..95b3a862829f5cfc7697c249edc98ca872ca56e7 100644
+--- a/src/broadcom/compiler/v3d_nir_lower_logic_ops.c
++++ b/src/broadcom/compiler/v3d_nir_lower_logic_ops.c
+@@ -282,7 +282,9 @@ v3d_nir_emit_logic_op(struct v3d_compile *c, nir_builder *b,
+                 dst_chans[i] = nir_channel(b, dst, i);
+         }
+ 
+-        if (c->fs_key->color_fmt[rt].format == PIPE_FORMAT_R10G10B10A2_UNORM) {
++        /* R and B are already swapped on tile loads and stores for BGR10A2. */
++        if (c->fs_key->color_fmt[rt].format == PIPE_FORMAT_R10G10B10A2_UNORM ||
++            c->fs_key->color_fmt[rt].format == PIPE_FORMAT_B10G10R10A2_UNORM) {
+                 return v3d_emit_logic_op_unorm(
+                         c, b, src_chans, dst_chans, rt, 0,
+                         pack_unorm_rgb10a2, unpack_unorm_rgb10a2);

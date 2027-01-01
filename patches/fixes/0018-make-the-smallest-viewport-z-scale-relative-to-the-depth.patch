@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JeffQCD <143429883+JeffQCD@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 01:07:24 -0300
+Subject: [PATCH] v3dv: make the smallest viewport Z scale relative to the
+ depth
+
+We don't let the viewport Z scale be smaller than 0.0005 because the
+hardware doesn't clip correctly otherwise. This makes narrow depth ranges
+wider than requested, and when they are close to 0 or 1 most of the range
+could end up outside [0, 1], where all the depth values are the same and
+the depth test fails.
+
+The clipper adds the offset before comparing with the planes, so what
+matters is how big the scale is compared to the rounding error of the
+offset. Make the limit relative to the largest depth of the range, which
+gives the same limit as before at 1 and a much smaller one close to 0. If
+the range would still go past 1, grow it towards 0.
+
+Generated-by: LLM
+---
+ src/broadcom/vulkan/v3dvx_cmd_buffer.c | 14 +++++++++++---
+ 1 file changed, 11 insertions(+), 3 deletions(-)
+
+diff --git a/src/broadcom/vulkan/v3dvx_cmd_buffer.c b/src/broadcom/vulkan/v3dvx_cmd_buffer.c
+index fcb850a43d8d8b9777abcdf713df64dedfa79a4d..e6a7900b8ea6c49006c9f33856924d0d04f57782 100644
+--- a/src/broadcom/vulkan/v3dvx_cmd_buffer.c
++++ b/src/broadcom/vulkan/v3dvx_cmd_buffer.c
+@@ -1411,7 +1411,9 @@ v3dX(viewport_compute_xform)(const VkViewport *viewport,
+ 
+    /* It seems that if the scale is small enough the hardware won't clip
+     * correctly so we work around this my choosing the smallest scale that
+-    * seems to work.
++    * seems to work. The clipper adds the offset before comparing with the
++    * planes, so what matters is the scale relative to the rounding error of
++    * the offset: ranges close to 0 can be much smaller.
+     *
+     * This case is exercised by CTS:
+     * dEQP-VK.draw.renderpass.inverted_depth_ranges.nodepthclamp_deltazero
+@@ -1420,9 +1422,15 @@ v3dX(viewport_compute_xform)(const VkViewport *viewport,
+     * CLIPPER_Z_SCALE_AND_OFFSET_NO_GUARDBAND.
+     */
+ #if V3D_VERSION <= 42
+-   const float min_abs_scale = 0.0005f;
+-   if (fabs(scale[2]) < min_abs_scale)
++   const float min_abs_scale = MAX2(0.0005f * MAX2(n, f), 0.0000001f);
++   if (fabs(scale[2]) < min_abs_scale) {
+       scale[2] = scale[2] < 0 ? -min_abs_scale : min_abs_scale;
++      /* Depth saturates at 1, so grow the range towards 0 instead. If it is
++       * empty we want that saturation, since it gives the exact depth.
++       */
++      if (n != f && n + scale[2] > 1.0f)
++         translate[2] = f - scale[2];
++   }
+ #endif
+ }
+ 

@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JeffQCD <143429883+JeffQCD@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 15:35:08 -0300
+Subject: [PATCH] v3dv: honor gl_ClipDistance writes from geometry shaders
+
+We emit discards in the fragment shader to implement user clipping, but
+we only looked at the vertex shader to decide which clip planes are
+active. If the geometry shader wrote more planes than the vertex shader,
+the extra planes were ignored.
+
+Use the last stage before rasterization instead.
+
+Generated-by: LLM
+---
+ src/broadcom/vulkan/v3dv_pipeline.c | 11 +++++++----
+ 1 file changed, 7 insertions(+), 4 deletions(-)
+
+diff --git a/src/broadcom/vulkan/v3dv_pipeline.c b/src/broadcom/vulkan/v3dv_pipeline.c
+index d33fc0825027bb32ce74dcf6d2da95df4389f104..f9fd2432fa207aa17334c1fecfa1b90e8fcc1cf1 100644
+--- a/src/broadcom/vulkan/v3dv_pipeline.c
++++ b/src/broadcom/vulkan/v3dv_pipeline.c
+@@ -2657,13 +2657,15 @@ pipeline_lower_nir(struct v3dv_pipeline *pipeline,
+ 
+ /**
+  * The SPIR-V compiler will insert a sized compact array for
+- * VARYING_SLOT_CLIP_DIST0 if the vertex shader writes to gl_ClipDistance[],
+- * where the size of the array determines the number of active clip planes.
++ * VARYING_SLOT_CLIP_DIST0 if the shader writes to gl_ClipDistance[], where the
++ * size of the array determines the number of active clip planes. Only the
++ * writes from the last stage before rasterization are relevant.
+  */
+ static uint32_t
+ get_ucp_enable_mask(struct v3dv_pipeline_stage *p_stage)
+ {
+-   assert(p_stage->stage == BROADCOM_SHADER_VERTEX);
++   assert(p_stage->stage == BROADCOM_SHADER_VERTEX ||
++          p_stage->stage == BROADCOM_SHADER_GEOMETRY);
+    const nir_shader *shader = p_stage->nir;
+    assert(shader);
+ 
+@@ -2815,7 +2817,8 @@ pipeline_compile_fragment_shader(struct v3dv_pipeline *pipeline,
+    struct v3d_fs_key key;
+    pipeline_populate_v3d_fs_key(&key, state, &pipeline->rendering_info,
+                                 p_stage_fs, p_stage_gs != NULL,
+-                                get_ucp_enable_mask(p_stage_vs));
++                                get_ucp_enable_mask(p_stage_gs ? p_stage_gs :
++                                                                 p_stage_vs));
+ 
+    if (key.is_points) {
+       assert(key.point_coord_upper_left);

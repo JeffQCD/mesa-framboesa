@@ -1,0 +1,217 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JeffQCD <143429883+JeffQCD@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 09:37:53 -0300
+Subject: [PATCH] broadcom/compiler: don't clamp colors that the TLB clamps
+
+The TLB clamps the colors to [0, 1] before blending when the render
+target is stored as 8-bit unorms, so doing it in the shader is redundant.
+
+Generated-by: LLM
+---
+ src/broadcom/compiler/v3d_compiler.h |   5 ++
+ src/broadcom/compiler/vir.c          | 108 +++++++++++++++++++++++++++
+ src/broadcom/vulkan/v3dv_pipeline.c  |  22 ++++++
+ src/broadcom/vulkan/v3dv_pipeline.h  |   1 +
+ 4 files changed, 136 insertions(+)
+
+diff --git a/src/broadcom/compiler/v3d_compiler.h b/src/broadcom/compiler/v3d_compiler.h
+index 84a54bee2b05a97517a9d31b35f122b66b6188b8..ea7640eed48bb086ad623e354ec7ec5688d54d27 100644
+--- a/src/broadcom/compiler/v3d_compiler.h
++++ b/src/broadcom/compiler/v3d_compiler.h
+@@ -397,6 +397,11 @@ struct v3d_fs_key {
+         uint8_t norm_16;
+         /* Mask of which render targets need to be written as snorms. */
+         uint8_t snorm;
++        /* Mask of which render targets are stored as 8-bit unorms in the tile
++         * buffer, so the hardware clamps the colors to [0, 1] when they are
++         * written, before blending.
++         */
++        uint8_t tlb_unorm8;
+ 
+         uint8_t ucp_enables;
+ 
+diff --git a/src/broadcom/compiler/vir.c b/src/broadcom/compiler/vir.c
+index 4537d80a3163352020984df513f1fbbd70e8777c..e47fd8a4e64968c0e8e7db0ebadcc2b847e2e55c 100644
+--- a/src/broadcom/compiler/vir.c
++++ b/src/broadcom/compiler/vir.c
+@@ -1287,6 +1287,110 @@ v3d_nir_lower_16bit_norm(nir_shader *s, struct v3d_compile *c)
+         return nir_shader_intrinsics_pass(s, lower_16bit_norm, nir_metadata_control_flow, c);
+ }
+ 
++static bool
++is_only_used_by(nir_def *def, nir_instr *instr)
++{
++        nir_foreach_use_including_if(src, def) {
++                if (nir_src_is_if(src) || nir_src_use_instr(src) != instr)
++                        return false;
++        }
++
++        return true;
++}
++
++/* If the scalar is the result of 'op' with the constant 'imm' and nothing but
++ * 'user' reads it, returns the other operand.
++ */
++static bool
++match_clamp_op(nir_scalar s, nir_op op, float imm, nir_instr *user,
++               nir_scalar *other)
++{
++        if (!nir_scalar_is_alu(s) || nir_scalar_alu_op(s) != op ||
++            s.def->bit_size != 32 || !is_only_used_by(s.def, user))
++                return false;
++
++        for (int i = 0; i < 2; i++) {
++                nir_scalar src = nir_scalar_chase_alu_src(s, i);
++                if (nir_scalar_is_const(src) &&
++                    nir_scalar_as_float(src) == imm) {
++                        *other = nir_scalar_chase_alu_src(s, 1 - i);
++                        return true;
++                }
++        }
++
++        return false;
++}
++
++static bool
++opt_tlb_color_clamp(nir_builder *b, nir_intrinsic_instr *intr, void *data)
++{
++        if (intr->intrinsic != nir_intrinsic_store_output)
++                return false;
++
++        struct v3d_compile *c = data;
++
++        nir_io_semantics sem = nir_intrinsic_io_semantics(intr);
++        if (sem.location < FRAG_RESULT_DATA0 || sem.dual_source_blend_index)
++                return false;
++
++        unsigned rt = sem.location - FRAG_RESULT_DATA0;
++        if (!(c->fs_key->tlb_unorm8 & (1 << rt)))
++                return false;
++
++        nir_def *color = intr->src[0].ssa;
++        nir_instr *color_instr = nir_def_instr(color);
++        nir_scalar comps[NIR_MAX_VEC_COMPONENTS];
++        bool progress = false;
++
++        for (unsigned i = 0; i < color->num_components; i++) {
++                comps[i] = nir_scalar_resolved(color, i);
++
++                /* The alpha of the first render target is also used to
++                 * compute the coverage.
++                 */
++                if (c->fs_key->sample_alpha_to_coverage && rt == 0 &&
++                    nir_intrinsic_component(intr) + i == 3)
++                        continue;
++
++                nir_instr *user = comps[i].def == color ?
++                        &intr->instr : color_instr;
++
++                /* NaN is written as 0 in both cases, which is only right if
++                 * the max with 0 is done first.
++                 */
++                nir_scalar max, value;
++                if (match_clamp_op(comps[i], nir_op_fmin, 1.0f, user, &max) &&
++                    match_clamp_op(max, nir_op_fmax, 0.0f,
++                                   nir_def_instr(comps[i].def), &value)) {
++                        comps[i] = value;
++                        progress = true;
++                }
++        }
++
++        if (!progress)
++                return false;
++
++        b->cursor = nir_before_instr(&intr->instr);
++        nir_src_rewrite(&intr->src[0],
++                        nir_vec_scalars(b, comps, color->num_components));
++
++        return true;
++}
++
++/* Removes the clamp to [0, 1] of the colors written to render targets where
++ * the hardware already does it.
++ */
++static bool
++v3d_nir_opt_tlb_color_clamp(nir_shader *s, struct v3d_compile *c)
++{
++        /* Since V3D 7.1 saturating is just an input modifier. */
++        if (c->devinfo->ver >= 71 || !c->fs_key->tlb_unorm8)
++                return false;
++
++        return nir_shader_intrinsics_pass(s, opt_tlb_color_clamp,
++                                          nir_metadata_control_flow, c);
++}
++
+ static void
+ v3d_nir_lower_fs_early(struct v3d_compile *c)
+ {
+@@ -2110,6 +2214,10 @@ v3d_attempt_compile(struct v3d_compile *c)
+ 
+         v3d_optimize_nir(c, c->s);
+ 
++        /* Needs fsat to be lowered to fmin/fmax. */
++        if (c->s->info.stage == MESA_SHADER_FRAGMENT)
++                NIR_PASS(_, c->s, v3d_nir_opt_tlb_color_clamp, c);
++
+         /* Done after the last v3d_optimize_nir so that
+          * nir_opt_load_store_vectorize sees imul rather than umul24.
+          */
+diff --git a/src/broadcom/vulkan/v3dv_pipeline.c b/src/broadcom/vulkan/v3dv_pipeline.c
+index 0e152b2ba61e659791d05c50392cda169afa789b..fff803c3604a27524ac43a191069a1cf291c891f 100644
+--- a/src/broadcom/vulkan/v3dv_pipeline.c
++++ b/src/broadcom/vulkan/v3dv_pipeline.c
+@@ -1525,6 +1525,23 @@ enable_line_smooth(struct v3dv_pipeline *pipeline,
+    }
+ }
+ 
++/* Formats that use V3D_INTERNAL_TYPE_8 for the tile buffer. sRGB formats are
++ * not included because they use 16F.
++ */
++static bool
++format_is_tlb_unorm8(const struct util_format_description *desc)
++{
++   if (!desc->is_unorm || desc->colorspace != UTIL_FORMAT_COLORSPACE_RGB)
++      return false;
++
++   for (uint32_t i = 0; i < desc->nr_channels; i++) {
++      if (desc->channel[i].size > 8)
++         return false;
++   }
++
++   return true;
++}
++
+ static void
+ v3d_fs_key_set_color_attachment(struct v3d_fs_key *key,
+                                 const struct v3dv_pipeline_stage *p_stage,
+@@ -1583,6 +1600,8 @@ v3d_fs_key_set_color_attachment(struct v3d_fs_key *key,
+    }
+    if (desc->is_snorm)
+            key->snorm |= 1 << index;
++   if (format_is_tlb_unorm8(desc))
++      key->tlb_unorm8 |= 1 << index;
+ 
+    if (util_format_is_pure_uint(fb_pipe_format))
+       key->f32_color_rb |= 1 << index;
+@@ -3191,6 +3210,9 @@ pipeline_populate_graphics_key(struct v3dv_pipeline *pipeline,
+       if (desc->is_snorm)
+          key->snorm |= 1 << i;
+ 
++      if (format_is_tlb_unorm8(desc))
++         key->tlb_unorm8 |= 1 << i;
++
+       if (util_format_is_pure_uint(fb_pipe_format))
+          key->f32_color_rb |= 1 << i;
+       else if (util_format_is_pure_sint(fb_pipe_format))
+diff --git a/src/broadcom/vulkan/v3dv_pipeline.h b/src/broadcom/vulkan/v3dv_pipeline.h
+index d1870d5457dbb402d7e7af76559cadf38863be08..5d0643fce5ff35173bcdb5f212deec7bdcc09756 100644
+--- a/src/broadcom/vulkan/v3dv_pipeline.h
++++ b/src/broadcom/vulkan/v3dv_pipeline.h
+@@ -67,6 +67,7 @@ struct v3dv_pipeline_key {
+    uint8_t f32_color_rb;
+    uint8_t norm_16;
+    uint8_t snorm;
++   uint8_t tlb_unorm8;
+    uint32_t va_swap_rb_mask;
+    bool has_multiview;
+    bool line_smooth;

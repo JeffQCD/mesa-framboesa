@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JeffQCD <143429883+JeffQCD@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 20:43:47 -0300
+Subject: [PATCH] v3dv: implement the device timestamp hook
+
+The WSI display timing code samples the device clock through this hook,
+which we left unset, so VK_GOOGLE_display_timing crashed. The kernel
+writes timestamp queries with ktime_get_ns(), so read CLOCK_MONOTONIC.
+
+Generated-by: LLM
+---
+ src/broadcom/vulkan/v3dv_device.c | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/src/broadcom/vulkan/v3dv_device.c b/src/broadcom/vulkan/v3dv_device.c
+index 1caf2b6a9b62e7d343ab413cb03e44eb04c7d06d..fa560e8287632b2ba3175382c273c930702e4beb 100644
+--- a/src/broadcom/vulkan/v3dv_device.c
++++ b/src/broadcom/vulkan/v3dv_device.c
+@@ -2131,6 +2131,16 @@ v3dv_device_check_status(struct vk_device *vk_device)
+    return VK_SUCCESS;
+ }
+ 
++static VkResult
++device_get_timestamp(struct vk_device *device, uint64_t *timestamp)
++{
++   /* The kernel writes timestamp queries with ktime_get_ns(), which is
++    * CLOCK_MONOTONIC.
++    */
++   return vk_device_get_timestamp(device, VK_TIME_DOMAIN_CLOCK_MONOTONIC_KHR,
++                                  timestamp);
++}
++
+ VKAPI_ATTR VkResult VKAPI_CALL
+ v3dv_CreateDevice(VkPhysicalDevice physicalDevice,
+                   const VkDeviceCreateInfo *pCreateInfo,
+@@ -2187,6 +2197,7 @@ v3dv_CreateDevice(VkPhysicalDevice physicalDevice,
+ 
+    device->vk.command_buffer_ops = &v3dv_cmd_buffer_ops;
+    device->vk.copy_sync_payloads = vk_drm_syncobj_copy_payloads;
++   device->vk.get_timestamp = device_get_timestamp;
+ 
+    vk_device_set_drm_fd(&device->vk, device->fd);
+ 

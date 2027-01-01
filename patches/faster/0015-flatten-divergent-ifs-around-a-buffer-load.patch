@@ -1,0 +1,242 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JeffQCD <143429883+JeffQCD@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 23:28:24 -0300
+Subject: [PATCH] v3dv: flatten divergent ifs around a buffer load
+
+Some shaders check every index against the size of the buffer before they
+load from it. With a divergent condition, updating the execution mask and
+jumping over the load takes longer than the load itself, and the loads
+can't be pipelined because each one is in its own block.
+
+Load unconditionally instead, and select the result. The lanes that don't
+meet the condition load from the start of the buffer, which is always a
+valid address: we don't support partially bound descriptors, and the
+alignment of the buffers ensures that a vec4 at their start can't go over
+the end of a page. Don't do it if null descriptors are enabled.
+
+Only do it for ifs with a single load at a divergent offset, since loads
+at a uniform offset can use ldunifa.
+
+Generated-by: LLM
+---
+ src/broadcom/vulkan/v3dv_pipeline.c | 200 ++++++++++++++++++++++++++++
+ 1 file changed, 200 insertions(+)
+
+diff --git a/src/broadcom/vulkan/v3dv_pipeline.c b/src/broadcom/vulkan/v3dv_pipeline.c
+index 7af7603d496679430f35aed1956aab3178fa32ad..0e152b2ba61e659791d05c50392cda169afa789b 100644
+--- a/src/broadcom/vulkan/v3dv_pipeline.c
++++ b/src/broadcom/vulkan/v3dv_pipeline.c
+@@ -2591,6 +2591,200 @@ lower_dyn_deref_accesses(nir_shader *shader,
+    return progress;
+ }
+ 
++#define MAX_FLATTENED_BUFFER_LOADS 1
++#define MAX_FLATTENED_ALU 24
++
++/* Counts the buffer loads and the ALU instructions of a block that only runs
++ * if the condition of its if is met. Returns false if the block has anything
++ * that we can't run unconditionally.
++ */
++static bool
++can_flatten_block(nir_block *block, unsigned *num_loads, unsigned *num_alu)
++{
++   nir_foreach_instr(instr, block) {
++      switch (instr->type) {
++      case nir_instr_type_alu:
++         (*num_alu)++;
++         break;
++
++      case nir_instr_type_load_const:
++      case nir_instr_type_undef:
++         break;
++
++      case nir_instr_type_intrinsic: {
++         nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
++         if (intr->intrinsic != nir_intrinsic_load_ubo &&
++             intr->intrinsic != nir_intrinsic_load_ssbo)
++            return false;
++
++         if (!nir_intrinsic_can_reorder(intr) || !nir_src_is_const(intr->src[0]))
++            return false;
++
++         /* Inline uniform blocks are not aligned like the other buffers and
++          * the null index has no buffer.
++          */
++         const uint32_t index = nir_src_as_uint(intr->src[0]);
++         if (index == V3DV_BUFFER_NULL_INDEX ||
++             (intr->intrinsic == nir_intrinsic_load_ubo &&
++              index < MAX_INLINE_UNIFORM_BUFFERS))
++            return false;
++
++         if (intr->def.num_components * intr->def.bit_size > 128)
++            return false;
++
++         /* Loads from the same offset in all lanes don't need the TMU, and
++          * they would if we selected the offset.
++          */
++         if (!nir_src_is_divergent(&intr->src[1]))
++            return false;
++
++         (*num_loads)++;
++         break;
++      }
++
++      default:
++         return false;
++      }
++   }
++
++   return true;
++}
++
++static void
++set_loads_speculatable(nir_builder *b, nir_block *block, nir_def *cond)
++{
++   nir_foreach_instr_safe(instr, block) {
++      if (instr->type != nir_instr_type_intrinsic)
++         continue;
++
++      nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
++      b->cursor = nir_before_instr(instr);
++      nir_def *offset = nir_bcsel(b, cond, intr->src[1].ssa, nir_imm_int(b, 0));
++      nir_src_rewrite(&intr->src[1], offset);
++
++      /* The offset is now either the original one or 0 */
++      nir_intrinsic_set_align(intr, nir_intrinsic_align(intr), 0);
++      if (nir_intrinsic_has_range(intr)) {
++         nir_intrinsic_set_range_base(intr, 0);
++         nir_intrinsic_set_range(intr, ~0);
++      }
++
++      nir_intrinsic_set_access(intr, nir_intrinsic_access(intr) |
++                                     ACCESS_CAN_SPECULATE);
++   }
++}
++
++static bool
++flatten_buffer_loads_cf_list(nir_builder *b, struct exec_list *list,
++                             bool in_divergent_cf)
++{
++   bool progress = false;
++
++   foreach_list_typed(nir_cf_node, node, node, list) {
++      if (node->type == nir_cf_node_loop) {
++         progress |= flatten_buffer_loads_cf_list(b, &nir_cf_node_as_loop(node)->body,
++                                                  in_divergent_cf);
++         continue;
++      }
++
++      if (node->type != nir_cf_node_if)
++         continue;
++
++      nir_if *nif = nir_cf_node_as_if(node);
++      const bool divergent =
++         in_divergent_cf || nir_src_is_divergent(&nif->condition);
++
++      progress |= flatten_buffer_loads_cf_list(b, &nif->then_list, divergent);
++      progress |= flatten_buffer_loads_cf_list(b, &nif->else_list, divergent);
++
++      /* Jumping over the loads is cheap if the condition is uniform */
++      if (!divergent || nif->control == nir_selection_control_dont_flatten)
++         continue;
++
++      nir_block *then_block = nir_if_first_then_block(nif);
++      nir_block *else_block = nir_if_first_else_block(nif);
++      if (then_block != nir_if_last_then_block(nif) ||
++          else_block != nir_if_last_else_block(nif))
++         continue;
++
++      /* We add up to a select per load and an inot. This must not go over the
++       * limit of nir_opt_peephole_select, or we would never finish.
++       */
++      unsigned num_loads = 0, num_alu = 1;
++      if (!can_flatten_block(then_block, &num_loads, &num_alu) ||
++          !can_flatten_block(else_block, &num_loads, &num_alu) ||
++          num_loads == 0 || num_loads > MAX_FLATTENED_BUFFER_LOADS ||
++          num_alu + num_loads > MAX_FLATTENED_ALU)
++         continue;
++
++      nir_def *cond = nif->condition.ssa;
++      set_loads_speculatable(b, then_block, cond);
++      b->cursor = nir_before_cf_node(node);
++      set_loads_speculatable(b, else_block, nir_inot(b, cond));
++      progress = true;
++   }
++
++   return progress;
++}
++
++static bool
++clear_speculatable(nir_builder *b, nir_intrinsic_instr *intr, void *data)
++{
++   if (intr->intrinsic != nir_intrinsic_load_ubo &&
++       intr->intrinsic != nir_intrinsic_load_ssbo)
++      return false;
++
++   nir_intrinsic_set_access(intr, nir_intrinsic_access(intr) &
++                                  ~ACCESS_CAN_SPECULATE);
++   return true;
++}
++
++/* Executes unconditionally the buffer loads that are alone in a divergent
++ * if, which is what we get from shaders that check an index against the size
++ * of a buffer before they use it. Updating the execution mask and jumping
++ * over the block takes longer than the load, and the loads can't be pipelined
++ * if each one is in its own block.
++ *
++ * The lanes that don't meet the condition load from the start of the buffer
++ * instead, so the access is always valid: we don't support partially bound
++ * descriptors, so there is always a buffer, and its alignment ensures that a
++ * vec4 at its start can't go over the end of a page.
++ */
++static void
++flatten_buffer_loads(nir_shader *shader)
++{
++   const nir_opt_peephole_select_options options = {
++      .limit = MAX_FLATTENED_ALU,
++      .indirect_load_ok = true,
++      .expensive_alu_ok = true,
++   };
++
++   bool progress;
++   do {
++      progress = false;
++
++      nir_divergence_analysis(shader);
++      nir_foreach_function_impl(impl, shader) {
++         nir_builder b = nir_builder_create(impl);
++         bool impl_progress =
++            flatten_buffer_loads_cf_list(&b, &impl->body, false);
++         nir_progress(impl_progress, impl, nir_metadata_control_flow);
++         progress |= impl_progress;
++      }
++
++      if (progress) {
++         progress = false;
++         NIR_PASS(progress, shader, nir_opt_peephole_select, &options);
++
++         /* Don't let other passes flatten the ifs around these */
++         NIR_PASS(_, shader, nir_shader_intrinsics_pass, clear_speculatable,
++                  nir_metadata_all, NULL);
++         NIR_PASS(_, shader, nir_opt_copy_prop);
++         NIR_PASS(_, shader, nir_opt_dce);
++      }
++   } while (progress);
++}
++
+ /* Returns false if the shader uses something that we can't lower. */
+ static bool
+ pipeline_lower_nir(struct v3dv_pipeline *pipeline,
+@@ -2642,6 +2836,12 @@ pipeline_lower_nir(struct v3dv_pipeline *pipeline,
+    NIR_PASS(_, p_stage->nir, lower_pipeline_layout_info, pipeline, layout,
+             &needs_default_sampler_state, &unsupported);
+ 
++   if (!pipeline->device->vk.enabled_features.nullDescriptor) {
++      NIR_PASS(_, p_stage->nir, nir_opt_copy_prop);
++      NIR_PASS(_, p_stage->nir, nir_opt_constant_folding);
++      flatten_buffer_loads(p_stage->nir);
++   }
++
+    /* If in the end we didn't need to use the default sampler states and the
+     * shader doesn't need any other samplers, get rid of them so we can
+     * recognize that this program doesn't use any samplers at all.

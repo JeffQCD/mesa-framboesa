@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JeffQCD <143429883+JeffQCD@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 15:04:57 -0300
+Subject: [PATCH] v3dv: accept sampled swapchain images for displays
+
+We advertise the sampled usage for display surfaces, but their images are
+linear and the format query rejected it, so creating the swapchain failed.
+Accept it, since we can sample from linear 2D images through a tiled copy,
+and stop advertising input attachments, which that copy doesn't handle.
+
+Generated-by: LLM
+---
+ src/broadcom/vulkan/v3dv_formats.c | 19 ++++++++++++++++++-
+ src/broadcom/vulkan/v3dv_wsi.c     |  9 ++++++---
+ 2 files changed, 24 insertions(+), 4 deletions(-)
+
+diff --git a/src/broadcom/vulkan/v3dv_formats.c b/src/broadcom/vulkan/v3dv_formats.c
+index 69419327a810b4841d23ba4b6b1320ad2cbc59d3..bb7fe162af9cdd9873bb8cbed8d68fcc22e915c9 100644
+--- a/src/broadcom/vulkan/v3dv_formats.c
++++ b/src/broadcom/vulkan/v3dv_formats.c
+@@ -511,7 +511,24 @@ get_image_format_properties(
+ 
+    if (view_usage & (VK_IMAGE_USAGE_SAMPLED_BIT |
+                      VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT)) {
+-      if (!(format_feature_flags & VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_BIT))
++      VkFormatFeatureFlags2 sampled_feature_flags = format_feature_flags;
++
++      /* Swapchain images for a display must be linear. We advertise the
++       * sampled usage for these surfaces, since we can sample from linear 2D
++       * images through a tiled copy, so we need to accept it here too or the
++       * swapchain creation fails. The copy is not done for input attachments,
++       * which we don't advertise.
++       */
++      if (tiling == VK_IMAGE_TILING_LINEAR &&
++          info->type == VK_IMAGE_TYPE_2D &&
++          !(view_usage & VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT) &&
++          vk_find_struct_const(info->pNext, WSI_IMAGE_CREATE_INFO_MESA)) {
++         sampled_feature_flags =
++            image_format_features(physical_device, info->format, v3dv_format,
++                                  VK_IMAGE_TILING_OPTIMAL);
++      }
++
++      if (!(sampled_feature_flags & VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_BIT))
+          goto unsupported;
+ 
+       /* Sampling of raster depth/stencil images is not supported. Since 1D
+diff --git a/src/broadcom/vulkan/v3dv_wsi.c b/src/broadcom/vulkan/v3dv_wsi.c
+index 66c5c66a68e56415a33f0cf8612e7739e121ba65..314bbde340524a6cb19421e44fab939f78d94adf 100644
+--- a/src/broadcom/vulkan/v3dv_wsi.c
++++ b/src/broadcom/vulkan/v3dv_wsi.c
+@@ -62,10 +62,13 @@ filter_surface_capabilities(VkSurfaceKHR _surface,
+    /* Display images must be linear so they are restricted. This would
+     * affect sampling usages too, but we don't restrict those since we
+     * support on-the-fly conversion to UIF when sampling for simple 2D
+-    * images at a performance penalty.
++    * images at a performance penalty. That conversion is not available for
++    * input attachments.
+     */
+-   if (surface->platform == VK_ICD_WSI_PLATFORM_DISPLAY)
+-      caps->supportedUsageFlags &= ~VK_IMAGE_USAGE_STORAGE_BIT;
++   if (surface->platform == VK_ICD_WSI_PLATFORM_DISPLAY) {
++      caps->supportedUsageFlags &= ~(VK_IMAGE_USAGE_STORAGE_BIT |
++                                     VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT);
++   }
+ }
+ 
+ VKAPI_ATTR VkResult VKAPI_CALL

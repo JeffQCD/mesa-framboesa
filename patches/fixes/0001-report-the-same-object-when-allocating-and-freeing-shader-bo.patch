@@ -1,0 +1,100 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JeffQCD <143429883+JeffQCD@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 07:01:42 -0300
+Subject: [PATCH] v3dv: report the same object when allocating and freeing
+ shader BOs
+
+Assisted-by: LLM
+---
+ src/broadcom/vulkan/v3dv_pipeline.c       |  3 ---
+ src/broadcom/vulkan/v3dv_pipeline.h       |  8 --------
+ src/broadcom/vulkan/v3dv_pipeline_cache.c | 18 +++---------------
+ 3 files changed, 3 insertions(+), 26 deletions(-)
+
+diff --git a/src/broadcom/vulkan/v3dv_pipeline.c b/src/broadcom/vulkan/v3dv_pipeline.c
+index e6bd4748b2ee91b037dbd4ed2e77a5a3b4ca94f0..09a6171609e9f6b7438c265ecc0bf3ceaa7b126c 100644
+--- a/src/broadcom/vulkan/v3dv_pipeline.c
++++ b/src/broadcom/vulkan/v3dv_pipeline.c
+@@ -3038,9 +3038,6 @@ v3dv_pipeline_shared_data_new_empty(const unsigned char blake3_key[BLAKE3_KEY_LE
+    new_entry->ref_cnt = 1;
+    memcpy(new_entry->blake3_key, blake3_key, BLAKE3_KEY_LEN);
+ 
+-   new_entry->owner_type = VK_OBJECT_TYPE_PIPELINE;
+-   new_entry->owner_handle = vk_object_to_u64_handle(&pipeline->base);
+-
+    return new_entry;
+ 
+ fail:
+diff --git a/src/broadcom/vulkan/v3dv_pipeline.h b/src/broadcom/vulkan/v3dv_pipeline.h
+index afbf291de62f8b2964ba491fca244ae30df35a32..d1870d5457dbb402d7e7af76559cadf38863be08 100644
+--- a/src/broadcom/vulkan/v3dv_pipeline.h
++++ b/src/broadcom/vulkan/v3dv_pipeline.h
+@@ -318,14 +318,6 @@ struct v3dv_pipeline_shared_data {
+    struct v3dv_shader_variant *variants[BROADCOM_SHADER_STAGES];
+ 
+    struct v3dv_bo *assembly_bo;
+-
+-   /* Owning VkPipelineCache, used for VK_EXT_device_memory_report
+-    * attribution of assembly_bo. Pipeline cache is the correct owner (rather
+-    * than whichever pipeline first populated this entry) since shared_data is
+-    * refcounted and shared across any pipeline that hits this blake3_key.
+-    */
+-   VkObjectType owner_type;
+-   uint64_t owner_handle;
+ };
+ 
+ struct v3dv_pipeline_executable_data {
+diff --git a/src/broadcom/vulkan/v3dv_pipeline_cache.c b/src/broadcom/vulkan/v3dv_pipeline_cache.c
+index 580b2f2c63588d0a68437c1605d1dd4779b1c848..7f10d78627907ae6941d81927e288135a7372283 100644
+--- a/src/broadcom/vulkan/v3dv_pipeline_cache.c
++++ b/src/broadcom/vulkan/v3dv_pipeline_cache.c
+@@ -373,11 +373,8 @@ v3dv_pipeline_shared_data_destroy(struct v3dv_device *device,
+       }
+    }
+ 
+-   if (shared_data->assembly_bo){
+-      shared_data->assembly_bo->report_obj_type = shared_data->owner_type;
+-      shared_data->assembly_bo->report_obj_handle = shared_data->owner_handle;
++   if (shared_data->assembly_bo)
+       v3dv_bo_free(device, shared_data->assembly_bo, 0);
+-   }
+ 
+    vk_free(&device->vk.alloc, shared_data);
+ }
+@@ -411,14 +408,11 @@ v3dv_pipeline_shared_data_new(struct v3dv_pipeline_cache *cache,
+       new_entry->variants[stage] = variants[stage];
+    }
+ 
+-   new_entry->owner_type = VK_OBJECT_TYPE_PIPELINE_CACHE;
+-   new_entry->owner_handle = vk_object_to_u64_handle(&cache->base);
+-
+    struct v3dv_bo *bo = v3dv_bo_alloc(cache->device,
+                                       total_assembly_size + V3D_QPU_PREFETCH_PAD,
+                                       "pipeline shader assembly", true,
+-                                      new_entry->owner_type,
+-                                      new_entry->owner_handle);
++                                      VK_OBJECT_TYPE_PIPELINE_CACHE,
++                                      vk_object_to_u64_handle(&cache->base));
+    if (!bo) {
+       mesa_loge("failed to allocate memory for shaders assembly\n");
+       goto fail;
+@@ -470,9 +464,6 @@ pipeline_cache_upload_shared_data(struct v3dv_pipeline_cache *cache,
+ 
+    v3dv_pipeline_shared_data_ref(shared_data);
+ 
+-   shared_data->owner_type = VK_OBJECT_TYPE_PIPELINE_CACHE;
+-   shared_data->owner_handle = vk_object_to_u64_handle(&cache->base);
+-
+    _mesa_hash_table_insert(cache->cache, shared_data->blake3_key, shared_data);
+    cache->stats.count++;
+    if (debug_cache) {
+@@ -872,9 +863,6 @@ v3dv_MergePipelineCaches(VkDevice device,
+ 
+          v3dv_pipeline_shared_data_ref(cache_entry);
+ 
+-         cache_entry->owner_type = VK_OBJECT_TYPE_PIPELINE_CACHE;
+-         cache_entry->owner_handle = vk_object_to_u64_handle(&dst->base);
+-
+          _mesa_hash_table_insert(dst->cache, cache_entry->blake3_key, cache_entry);
+ 
+          dst->stats.count++;

@@ -1,0 +1,118 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JeffQCD <143429883+JeffQCD@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 10:53:02 -0300
+Subject: [PATCH] v3dv: clamp the blend constants of unorm formats
+
+The hardware doesn't clamp the blend constants, so for the unorm formats that
+are stored as floats in the tile buffer (sRGB8 and RGB10A2) blending used
+values outside [0, 1]. There is only one set of constants for all the render
+targets, so leave them alone if a float render target uses them.
+
+Generated-by: LLM
+---
+ src/broadcom/vulkan/v3dv_pipeline.h    |  4 ++++
+ src/broadcom/vulkan/v3dvx_cmd_buffer.c | 15 +++++++++++----
+ src/broadcom/vulkan/v3dvx_pipeline.c   | 22 ++++++++++++++++++----
+ 3 files changed, 33 insertions(+), 8 deletions(-)
+
+diff --git a/src/broadcom/vulkan/v3dv_pipeline.h b/src/broadcom/vulkan/v3dv_pipeline.h
+index 5d0643fce5ff35173bcdb5f212deec7bdcc09756..3bbb78a0471b67adeada45c1670fbda668074811 100644
+--- a/src/broadcom/vulkan/v3dv_pipeline.h
++++ b/src/broadcom/vulkan/v3dv_pipeline.h
+@@ -425,6 +425,10 @@ struct v3dv_pipeline {
+        * color constants.
+        */
+       bool needs_color_constants;
++      /* Flag indicating whether the color constants need to be clamped to
++       * [0, 1].
++       */
++      bool clamp_color_constants;
+       /* Mask with enabled color channels for each RT (4 bits per RT) */
+       uint32_t color_write_masks;
+    } blend;
+diff --git a/src/broadcom/vulkan/v3dvx_cmd_buffer.c b/src/broadcom/vulkan/v3dvx_cmd_buffer.c
+index e6a7900b8ea6c49006c9f33856924d0d04f57782..b9aafcbe71e48c8698641ca4f6a92742aa3341ee 100644
+--- a/src/broadcom/vulkan/v3dvx_cmd_buffer.c
++++ b/src/broadcom/vulkan/v3dvx_cmd_buffer.c
+@@ -1773,11 +1773,18 @@ v3dX(cmd_buffer_emit_blend)(struct v3dv_cmd_buffer *cmd_buffer)
+       const struct vk_dynamic_graphics_state *dyn =
+          &cmd_buffer->vk.dynamic_graphics_state;
+ 
++      float constants[4];
++      for (int i = 0; i < 4; i++) {
++         constants[i] = pipeline->blend.clamp_color_constants ?
++                        SATURATE(dyn->cb.blend_constants[i]) :
++                        dyn->cb.blend_constants[i];
++      }
++
+       cl_emit(&job->bcl, BLEND_CONSTANT_COLOR, color) {
+-         color.red_f16 = _mesa_float_to_half(dyn->cb.blend_constants[0]);
+-         color.green_f16 = _mesa_float_to_half(dyn->cb.blend_constants[1]);
+-         color.blue_f16 = _mesa_float_to_half(dyn->cb.blend_constants[2]);
+-         color.alpha_f16 = _mesa_float_to_half(dyn->cb.blend_constants[3]);
++         color.red_f16 = _mesa_float_to_half(constants[0]);
++         color.green_f16 = _mesa_float_to_half(constants[1]);
++         color.blue_f16 = _mesa_float_to_half(constants[2]);
++         color.alpha_f16 = _mesa_float_to_half(constants[3]);
+       }
+    }
+ 
+diff --git a/src/broadcom/vulkan/v3dvx_pipeline.c b/src/broadcom/vulkan/v3dvx_pipeline.c
+index 76a25b33fb81321fab674ed8831cc0cf5fd84874..085f94ce26fd5f4e16eddc2342394d15b73c995c 100644
+--- a/src/broadcom/vulkan/v3dvx_pipeline.c
++++ b/src/broadcom/vulkan/v3dvx_pipeline.c
+@@ -94,6 +94,7 @@ pack_blend(struct v3dv_pipeline *pipeline,
+ 
+    assert(ri->color_attachment_count == cb->attachment_count);
+    pipeline->blend.needs_color_constants = false;
++   pipeline->blend.clamp_color_constants = true;
+    uint32_t color_write_masks = 0;
+ 
+    bool needs_dual_src = false;
+@@ -130,29 +131,42 @@ pack_blend(struct v3dv_pipeline *pipeline,
+       uint8_t rt_mask = 1 << i;
+       pipeline->blend.enables |= rt_mask;
+ 
++      bool rt_needs_constants = false;
++
+       v3dvx_pack(pipeline->blend.cfg[i], BLEND_CFG, config) {
+          config.render_target_mask = rt_mask;
+ 
+          config.color_blend_mode = b_state->color_blend_op;
+          config.color_blend_dst_factor =
+             blend_factor(b_state->dst_color_blend_factor, dst_alpha_one,
+-                         &pipeline->blend.needs_color_constants,
++                         &rt_needs_constants,
+                          &needs_dual_src);
+          config.color_blend_src_factor =
+             blend_factor(b_state->src_color_blend_factor, dst_alpha_one,
+-                         &pipeline->blend.needs_color_constants,
++                         &rt_needs_constants,
+                          &needs_dual_src);
+ 
+          config.alpha_blend_mode = b_state->alpha_blend_op;
+          config.alpha_blend_dst_factor =
+             blend_factor(b_state->dst_alpha_blend_factor, dst_alpha_one,
+-                         &pipeline->blend.needs_color_constants,
++                         &rt_needs_constants,
+                          &needs_dual_src);
+          config.alpha_blend_src_factor =
+             blend_factor(b_state->src_alpha_blend_factor, dst_alpha_one,
+-                         &pipeline->blend.needs_color_constants,
++                         &rt_needs_constants,
+                          &needs_dual_src);
+       }
++
++      /* The hardware doesn't clamp the constants for unorm formats that are
++       * stored as floats in the tile buffer (sRGB8 and RGB10A2). There is only
++       * one set of constants for all the render targets, so we can't clamp them
++       * if any float render target uses them.
++       */
++      if (rt_needs_constants) {
++         pipeline->blend.needs_color_constants = true;
++         if (vk_format_is_float(vk_format))
++            pipeline->blend.clamp_color_constants = false;
++      }
+    }
+ 
+    pipeline->blend.use_software =

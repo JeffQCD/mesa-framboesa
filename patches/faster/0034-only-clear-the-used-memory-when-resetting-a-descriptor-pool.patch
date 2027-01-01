@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JeffQCD <143429883+JeffQCD@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 13:45:07 -0300
+Subject: [PATCH] v3dv: only clear the used memory when resetting a descriptor
+ pool
+
+The host memory of the pool starts as zero, so what hasn't been used since
+the last reset doesn't need to be cleared again. Clearing all of it made
+resets of large pools with few sets expensive.
+
+Generated-by: LLM
+---
+ src/broadcom/vulkan/v3dv_descriptor_set.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/src/broadcom/vulkan/v3dv_descriptor_set.c b/src/broadcom/vulkan/v3dv_descriptor_set.c
+index e24f2d8af8cf650c61bcde39211f0eeaf6ab9377..602c0a359f19344b349d73764a6e7b975a3f77e5 100644
+--- a/src/broadcom/vulkan/v3dv_descriptor_set.c
++++ b/src/broadcom/vulkan/v3dv_descriptor_set.c
+@@ -622,9 +622,9 @@ v3dv_ResetDescriptorPool(VkDevice _device,
+       }
+    } else {
+       /* We clean-up the host memory, so when allocating a new set from the
+-       * pool, it is already 0
++       * pool, it is already 0. The memory that we haven't used still is.
+        */
+-      uint32_t host_size = pool->host_memory_end - pool->host_memory_base;
++      uint32_t host_size = pool->host_memory_ptr - pool->host_memory_base;
+       memset(pool->host_memory_base, 0, host_size);
+    }
+ 

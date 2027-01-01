@@ -1,0 +1,88 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JeffQCD <143429883+JeffQCD@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 16:05:58 -0300
+Subject: [PATCH] v3dv: renumber vertex attributes after dropping unused inputs
+
+Driver locations are assigned before the compiler drops the vertex shader
+inputs that are not needed, so the attributes that are left can have gaps
+in their locations. This breaks several things that depend on them:
+
+- The GFXH-930 workaround could pick an attribute that is not the last one,
+  which makes the binning shader read its inputs at the wrong VPM offset,
+  or not be applied at all, which hangs the GPU.
+- The GFXH-1602 workaround was not applied if location 0 was unused, but
+  the compiler assumes that it is.
+- Integer attributes could get the default values of float attributes.
+
+Renumber them once the render vertex shader has been compiled and we know
+which inputs it uses, before compiling the binning shader.
+
+Generated-by: LLM
+---
+ src/broadcom/vulkan/v3dv_pipeline.c | 46 +++++++++++++++++++++++++++++
+ 1 file changed, 46 insertions(+)
+
+diff --git a/src/broadcom/vulkan/v3dv_pipeline.c b/src/broadcom/vulkan/v3dv_pipeline.c
+index f9fd2432fa207aa17334c1fecfa1b90e8fcc1cf1..7af7603d496679430f35aed1956aab3178fa32ad 100644
+--- a/src/broadcom/vulkan/v3dv_pipeline.c
++++ b/src/broadcom/vulkan/v3dv_pipeline.c
+@@ -2736,6 +2736,48 @@ pipeline_stage_init_nir(struct v3dv_pipeline_stage *p_stage,
+    return VK_SUCCESS;
+ }
+ 
++/* Driver locations are assigned before the compiler drops the inputs that the
++ * vertex shader doesn't need, which can leave gaps in them. The hardware only
++ * sees the attributes that are left, and the workarounds for GFXH-930 and
++ * GFXH-1602 as well as the default attribute values depend on their position,
++ * so renumber them. Unused inputs don't take any space in the VPM, so this
++ * doesn't change the code of the render shader. The binning shader has to be
++ * compiled with the new locations.
++ */
++static void
++compact_vertex_input_locations(struct v3d_vs_prog_data *prog_data,
++                               nir_shader *nir_bin)
++{
++   uint8_t new_loc[ARRAY_SIZE(prog_data->vattr_sizes)];
++   uint32_t count = 0;
++
++   for (uint32_t i = 0; i < ARRAY_SIZE(prog_data->vattr_sizes); i++) {
++      if (prog_data->vattr_sizes[i] > 0)
++         new_loc[i] = count++;
++   }
++
++   /* Inputs that are not used go last, they are dead in the binning shader too */
++   for (uint32_t i = 0; i < ARRAY_SIZE(prog_data->vattr_sizes); i++) {
++      if (prog_data->vattr_sizes[i] == 0)
++         new_loc[i] = count++;
++   }
++
++   uint8_t sizes[ARRAY_SIZE(prog_data->vattr_sizes)];
++   memcpy(sizes, prog_data->vattr_sizes, sizeof(sizes));
++   for (uint32_t i = 0; i < ARRAY_SIZE(sizes); i++)
++      prog_data->vattr_sizes[new_loc[i]] = sizes[i];
++
++   for (uint32_t i = 0; i < ARRAY_SIZE(prog_data->driver_location_map); i++) {
++      if (prog_data->driver_location_map[i] != -1) {
++         prog_data->driver_location_map[i] =
++            new_loc[prog_data->driver_location_map[i]];
++      }
++   }
++
++   nir_foreach_shader_in_variable(var, nir_bin)
++      var->data.driver_location = new_loc[var->data.driver_location];
++}
++
+ static VkResult
+ pipeline_compile_vertex_shader(struct v3dv_pipeline *pipeline,
+                                const VkAllocationCallbacks *pAllocator,
+@@ -2761,6 +2803,10 @@ pipeline_compile_vertex_shader(struct v3dv_pipeline *pipeline,
+    if (vk_result != VK_SUCCESS)
+       return vk_result;
+ 
++   compact_vertex_input_locations(
++      pipeline->shared_data->variants[BROADCOM_SHADER_VERTEX]->prog_data.vs,
++      p_stage_vs_bin->nir);
++
+    pipeline_populate_v3d_vs_key(&key, pCreateInfo, p_stage_vs_bin);
+    pipeline->shared_data->variants[BROADCOM_SHADER_VERTEX_BIN] =
+       pipeline_compile_shader_variant(p_stage_vs_bin, &key.base, sizeof(key),

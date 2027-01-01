@@ -1,0 +1,410 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JeffQCD <143429883+JeffQCD@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 19:30:04 -0300
+Subject: [PATCH] v3dv: implement part of VK_EXT_extended_dynamic_state3
+
+Expose the states that are not compiled into the shaders: polygon mode, sample
+mask, color write mask, provoking vertex mode and negative one to one depth
+clip. All of them end in packets that we already emit at draw time, so take
+them from the dynamic state instead of the pipeline.
+
+If the color write mask is dynamic we can't drop the color outputs that are
+masked out when we compile the fragment shader.
+
+Generated-by: LLM
+---
+ docs/features.txt                      |  2 +-
+ src/broadcom/vulkan/v3dv_cmd_buffer.c  | 24 ++++++---
+ src/broadcom/vulkan/v3dv_device.c      | 11 ++++
+ src/broadcom/vulkan/v3dv_pipeline.c    | 23 +-------
+ src/broadcom/vulkan/v3dv_pipeline.h    |  9 ++--
+ src/broadcom/vulkan/v3dvx_cmd_buffer.c | 74 ++++++++++++++++++++++----
+ src/broadcom/vulkan/v3dvx_pipeline.c   | 31 ++---------
+ 7 files changed, 104 insertions(+), 70 deletions(-)
+
+diff --git a/docs/features.txt b/docs/features.txt
+index 9546458c16efb933d1f29ebad7bd77f41c7551ab..3ff739cd230da48b6e859ab990cdc04a5613cf32 100644
+--- a/docs/features.txt
++++ b/docs/features.txt
+@@ -644,7 +644,7 @@ Khronos extensions that are not part of any Vulkan version:
+   VK_EXT_display_control                                DONE (anv, hasvk, nvk, panvk, pvr, radv, tu)
+   VK_EXT_display_surface_counter                        DONE (anv, hasvk, hk, kk, lvp, nvk, panvk, pvr, radv, tu, vn)
+   VK_EXT_dynamic_rendering_unused_attachments           DONE (anv, hk, lvp, nvk, panvk, radv, tu, vn)
+-  VK_EXT_extended_dynamic_state3                        DONE (anv, hk, kk, lvp, nvk, panvk, pvr, radv, tu, vn)
++  VK_EXT_extended_dynamic_state3                        DONE (anv, hk, kk, lvp, nvk, panvk, pvr, radv, tu, v3dv, vn)
+   VK_EXT_external_memory_acquire_unmodified             DONE (anv, panvk, pvr, radv, vn)
+   VK_EXT_external_memory_dma_buf                        DONE (anv, hasvk, hk, lvp, nvk, panvk, pvr, radv, tu, v3dv, vn)
+   VK_EXT_external_memory_host                           DONE (anv, dzn, hasvk, kk, lvp, radv)
+diff --git a/src/broadcom/vulkan/v3dv_cmd_buffer.c b/src/broadcom/vulkan/v3dv_cmd_buffer.c
+index 50661f061786b79e5b55a82dc20ec7229beaa01e..ef29eb6be9dc3407e5e401e34864b943415861ba 100644
+--- a/src/broadcom/vulkan/v3dv_cmd_buffer.c
++++ b/src/broadcom/vulkan/v3dv_cmd_buffer.c
+@@ -2208,8 +2208,8 @@ v3dv_CmdBindPipeline(VkCommandBuffer commandBuffer,
+    }
+ }
+ 
+-/* Considers the pipeline's negative_one_to_one state and applies it to the
+- * current viewport transform if needed to produce the resulting Z translate
++/* Considers the negative_one_to_one state and applies it to the current
++ * viewport transform if needed to produce the resulting Z translate
+  * and scale parameters.
+  */
+ void
+@@ -2223,8 +2223,7 @@ v3dv_cmd_buffer_state_get_viewport_z_xform(struct v3dv_cmd_buffer *cmd_buffer,
+    float t = vp_state->translate[vp_idx][2];
+    float s = vp_state->scale[vp_idx][2];
+ 
+-   assert(cmd_buffer->state.gfx.pipeline);
+-   if (cmd_buffer->state.gfx.pipeline->negative_one_to_one) {
++   if (vk_vp_state->depth_clip_negative_one_to_one) {
+       t = (t + vk_vp_state->viewports[vp_idx].maxDepth) * 0.5f;
+       s *= 0.5f;
+    }
+@@ -2453,6 +2452,7 @@ update_gfx_uniform_state(struct v3dv_cmd_buffer *cmd_buffer)
+                 V3DV_CMD_DIRTY_VIEW_INDEX)) ||
+       has_new_swap_rb ||
+       BITSET_TEST(dyn->dirty, MESA_VK_DYNAMIC_VP_VIEWPORTS) ||
++      BITSET_TEST(dyn->dirty, MESA_VK_DYNAMIC_VP_DEPTH_CLIP_NEGATIVE_ONE_TO_ONE) ||
+       (pipeline->blend.use_software &&
+        BITSET_TEST(dyn->dirty, MESA_VK_DYNAMIC_CB_BLEND_CONSTANTS));
+ 
+@@ -2460,7 +2460,9 @@ update_gfx_uniform_state(struct v3dv_cmd_buffer *cmd_buffer)
+       return false;
+ 
+    const bool has_new_pipeline = dirty & V3DV_CMD_DIRTY_PIPELINE;
+-   const bool has_new_viewport = BITSET_TEST(dyn->dirty, MESA_VK_DYNAMIC_VP_VIEWPORTS);
++   const bool has_new_viewport =
++      BITSET_TEST(dyn->dirty, MESA_VK_DYNAMIC_VP_VIEWPORTS) ||
++      BITSET_TEST(dyn->dirty, MESA_VK_DYNAMIC_VP_DEPTH_CLIP_NEGATIVE_ONE_TO_ONE);
+    const bool has_new_push_constants = dirty & V3DV_CMD_DIRTY_PUSH_CONSTANTS;
+    const bool has_new_descriptors = dirty & V3DV_CMD_DIRTY_DESCRIPTOR_SETS;
+    const bool has_new_view_index = dirty & V3DV_CMD_DIRTY_VIEW_INDEX;
+@@ -3111,6 +3113,9 @@ v3dv_cmd_buffer_emit_pre_draw(struct v3dv_cmd_buffer *cmd_buffer,
+       v3d_X((&device->devinfo), cmd_buffer_emit_gl_shader_state)(cmd_buffer);
+ 
+    if (*dirty & (V3DV_CMD_DIRTY_PIPELINE) ||
++       BITSET_TEST(dyn->dirty, MESA_VK_DYNAMIC_VP_DEPTH_CLIP_NEGATIVE_ONE_TO_ONE) ||
++       BITSET_TEST(dyn->dirty, MESA_VK_DYNAMIC_RS_POLYGON_MODE) ||
++       BITSET_TEST(dyn->dirty, MESA_VK_DYNAMIC_RS_PROVOKING_VERTEX) ||
+        BITSET_TEST(dyn->dirty, MESA_VK_DYNAMIC_RS_CULL_MODE) ||
+        BITSET_TEST(dyn->dirty, MESA_VK_DYNAMIC_RS_FRONT_FACE) ||
+        BITSET_TEST(dyn->dirty, MESA_VK_DYNAMIC_DS_STENCIL_TEST_ENABLE) ||
+@@ -3135,7 +3140,8 @@ v3dv_cmd_buffer_emit_pre_draw(struct v3dv_cmd_buffer *cmd_buffer,
+       emit_scissor(cmd_buffer);
+    }
+ 
+-   if (BITSET_TEST(dyn->dirty, MESA_VK_DYNAMIC_VP_VIEWPORTS))
++   if (BITSET_TEST(dyn->dirty, MESA_VK_DYNAMIC_VP_VIEWPORTS) ||
++       BITSET_TEST(dyn->dirty, MESA_VK_DYNAMIC_VP_DEPTH_CLIP_NEGATIVE_ONE_TO_ONE))
+       v3d_X((&device->devinfo), cmd_buffer_emit_viewport)(cmd_buffer);
+ 
+    if (*dirty & V3DV_CMD_DIRTY_INDEX_BUFFER)
+@@ -3184,11 +3190,13 @@ v3dv_cmd_buffer_emit_pre_draw(struct v3dv_cmd_buffer *cmd_buffer,
+       v3d_X((&device->devinfo), cmd_buffer_emit_default_point_size)(cmd_buffer);
+    }
+ 
+-   if (*dirty & V3DV_CMD_DIRTY_PIPELINE)
++   if (*dirty & V3DV_CMD_DIRTY_PIPELINE ||
++       BITSET_TEST(dyn->dirty, MESA_VK_DYNAMIC_MS_SAMPLE_MASK))
+       v3d_X((&device->devinfo), cmd_buffer_emit_sample_state)(cmd_buffer);
+ 
+    if (*dirty & V3DV_CMD_DIRTY_PIPELINE ||
+-       BITSET_TEST(dyn->dirty, MESA_VK_DYNAMIC_CB_COLOR_WRITE_ENABLES)) {
++       BITSET_TEST(dyn->dirty, MESA_VK_DYNAMIC_CB_COLOR_WRITE_ENABLES) ||
++       BITSET_TEST(dyn->dirty, MESA_VK_DYNAMIC_CB_WRITE_MASKS)) {
+       v3d_X((&device->devinfo), cmd_buffer_emit_color_write_mask)(cmd_buffer);
+    }
+ 
+diff --git a/src/broadcom/vulkan/v3dv_device.c b/src/broadcom/vulkan/v3dv_device.c
+index 49f88e4187fde716340fed9b0ee0dc95f8bcfc8e..972005985e0d3503564064a39856a172217eea1b 100644
+--- a/src/broadcom/vulkan/v3dv_device.c
++++ b/src/broadcom/vulkan/v3dv_device.c
+@@ -263,6 +263,7 @@ get_device_extensions(const struct v3dv_physical_device *device,
+       .EXT_inline_uniform_block             = true,
+       .EXT_extended_dynamic_state           = true,
+       .EXT_extended_dynamic_state2          = true,
++      .EXT_extended_dynamic_state3          = true,
+       .EXT_external_memory_dma_buf          = true,
+ #ifdef V3DV_USE_WSI_PLATFORM
+       .EXT_hdr_metadata                     = true,
+@@ -526,6 +527,16 @@ get_features(const struct v3dv_physical_device *physical_device,
+        */
+       .extendedDynamicState2PatchControlPoints = false,
+ 
++      /* VK_EXT_extended_dynamic_state3
++       *
++       * We only support the states that are not compiled into the shaders.
++       */
++      .extendedDynamicState3PolygonMode = true,
++      .extendedDynamicState3SampleMask = true,
++      .extendedDynamicState3ColorWriteMask = true,
++      .extendedDynamicState3ProvokingVertexMode = true,
++      .extendedDynamicState3DepthClipNegativeOneToOne = true,
++
+       /* VK_KHR_pipeline_executable_properties */
+       .pipelineExecutableInfo = true,
+ 
+diff --git a/src/broadcom/vulkan/v3dv_pipeline.c b/src/broadcom/vulkan/v3dv_pipeline.c
+index 18343cedbe2d1ea14bd92dc7c36a75c62eebb032..23cc2a7ecf02524b3f9fac6dbbf25287b13c4037 100644
+--- a/src/broadcom/vulkan/v3dv_pipeline.c
++++ b/src/broadcom/vulkan/v3dv_pipeline.c
+@@ -1751,7 +1751,8 @@ format_is_tlb_unorm8(const struct util_format_description *desc)
+ }
+ 
+ /* Dynamic color write enables can only disable more channels, so when the static
+- * mask is 0 we know that nothing is written.
++ * mask is 0 we know that nothing is written. If the mask is dynamic too, then
++ * color_write_masks has all the channels enabled.
+  */
+ static bool
+ color_attachment_is_written(const struct v3dv_pipeline *pipeline,
+@@ -4178,21 +4179,6 @@ v3dv_compute_ez_state(struct vk_dynamic_graphics_state *dyn,
+ }
+ 
+ 
+-static void
+-pipeline_set_sample_mask(struct v3dv_pipeline *pipeline,
+-                         const struct vk_multisample_state *ms)
+-{
+-   const uint32_t all_samples = (1 << V3D_MAX_SAMPLES) - 1;
+-
+-   pipeline->sample_mask = ms ? ms->sample_mask & all_samples : all_samples;
+-
+-   /* The hardware requires the mask to be 0xf or 0x0 if we are not enabling
+-    * multisampling, so in that case we expand the bit of the only sample.
+-    */
+-   if (!ms || ms->rasterization_samples == VK_SAMPLE_COUNT_1_BIT)
+-      pipeline->sample_mask = (pipeline->sample_mask & 1) ? all_samples : 0;
+-}
+-
+ static void
+ pipeline_set_sample_rate_shading(struct v3dv_pipeline *pipeline,
+                                  const struct vk_multisample_state *ms)
+@@ -4407,13 +4393,8 @@ pipeline_init(struct v3dv_pipeline *pipeline,
+ 
+    pipeline->rasterization_enabled = raster_enabled;
+ 
+-   if (raster_enabled && pipeline_state.vp)
+-      pipeline->negative_one_to_one =
+-         pipeline_state.vp->depth_clip_negative_one_to_one;
+-
+    v3d_X((&device->devinfo), pipeline_pack_state)(pipeline, &pipeline_state);
+ 
+-   pipeline_set_sample_mask(pipeline, pipeline_state.ms);
+    pipeline_set_sample_rate_shading(pipeline, pipeline_state.ms);
+    pipeline->line_smooth = enable_line_smooth(pipeline, pipeline_state.rs);
+ 
+diff --git a/src/broadcom/vulkan/v3dv_pipeline.h b/src/broadcom/vulkan/v3dv_pipeline.h
+index a75ba1ddb8b13777a8983bbcfb9539c6fea55836..156282052428ce70612b6f98eee118e07f8143a1 100644
+--- a/src/broadcom/vulkan/v3dv_pipeline.h
++++ b/src/broadcom/vulkan/v3dv_pipeline.h
+@@ -389,9 +389,9 @@ struct v3dv_pipeline {
+    bool rasterization_enabled;
+    bool msaa;
+    bool sample_rate_shading;
+-   uint32_t sample_mask;
+ 
+-   bool negative_one_to_one;
++   /* Only used in V3D 7.1+ */
++   bool z_clip_enable;
+ 
+    /* Whether the vertex input state is set with vkCmdSetVertexInputEXT. In
+     * that case vb, va and vertex_attrs below are not used.
+@@ -456,7 +456,10 @@ struct v3dv_pipeline {
+        * [0, 1].
+        */
+       bool clamp_color_constants;
+-      /* Mask with enabled color channels for each RT (4 bits per RT) */
++      /* Mask with disabled color channels for each RT (4 bits per RT). If the
++       * write masks are dynamic all the channels are enabled here, and the
++       * actual masks come from the command buffer.
++       */
+       uint32_t color_write_masks;
+    } blend;
+ 
+diff --git a/src/broadcom/vulkan/v3dvx_cmd_buffer.c b/src/broadcom/vulkan/v3dvx_cmd_buffer.c
+index 1e8e89c1be8250a5450991c8d7061e95fe935775..609124d58ef06d924ec3605e46cf23cadcb7b54d 100644
+--- a/src/broadcom/vulkan/v3dvx_cmd_buffer.c
++++ b/src/broadcom/vulkan/v3dvx_cmd_buffer.c
+@@ -1427,8 +1427,8 @@ void
+ v3dX(cmd_buffer_emit_viewport)(struct v3dv_cmd_buffer *cmd_buffer)
+ {
+    struct v3dv_dynamic_state *dynamic = &cmd_buffer->state.dynamic;
+-   struct v3dv_pipeline *pipeline = cmd_buffer->state.gfx.pipeline;
+-   assert(pipeline);
++   struct vk_dynamic_graphics_state *dyn =
++      &cmd_buffer->vk.dynamic_graphics_state;
+ 
+    /* FIXME: right now we don't support multiViewport so viewports[0] would
+     * work now, but would need to change if we allow multiple viewports.
+@@ -1490,8 +1490,8 @@ v3dX(cmd_buffer_emit_viewport)(struct v3dv_cmd_buffer *cmd_buffer)
+       /* Vulkan's default Z NDC is [0..1]. If 'negative_one_to_one' is enabled,
+        * we are using OpenGL's [-1, 1] instead.
+        */
+-      float z1 = pipeline->negative_one_to_one ? translate_z - scale_z :
+-                                                 translate_z;
++      float z1 = dyn->vp.depth_clip_negative_one_to_one ?
++         translate_z - scale_z : translate_z;
+       float z2 = translate_z + scale_z;
+       float zmin = MIN2(z1, z2);
+       float zmax = MAX2(z1, z2);
+@@ -1535,8 +1535,8 @@ v3dX(cmd_buffer_emit_viewport)(struct v3dv_cmd_buffer *cmd_buffer)
+       vp.coarse_y = vp_coarse_y;
+    }
+ 
+-   BITSET_CLEAR(cmd_buffer->vk.dynamic_graphics_state.dirty,
+-                MESA_VK_DYNAMIC_VP_VIEWPORTS);
++   BITSET_CLEAR(dyn->dirty, MESA_VK_DYNAMIC_VP_VIEWPORTS);
++   BITSET_CLEAR(dyn->dirty, MESA_VK_DYNAMIC_VP_DEPTH_CLIP_NEGATIVE_ONE_TO_ONE);
+ }
+ 
+ void
+@@ -1715,10 +1715,23 @@ v3dX(cmd_buffer_emit_sample_state)(struct v3dv_cmd_buffer *cmd_buffer)
+    v3dv_cl_ensure_space_with_branch(&job->bcl, cl_packet_length(SAMPLE_STATE));
+    v3dv_return_if_oom(cmd_buffer, NULL);
+ 
++   struct vk_dynamic_graphics_state *dyn =
++      &cmd_buffer->vk.dynamic_graphics_state;
++
++   /* The hardware requires the mask to be 0xf or 0x0 if we are not enabling
++    * multisampling, so in that case we expand the bit of the only sample.
++    */
++   const uint32_t all_samples = (1 << V3D_MAX_SAMPLES) - 1;
++   uint32_t sample_mask = dyn->ms.sample_mask & all_samples;
++   if (!pipeline->msaa)
++      sample_mask = (sample_mask & 1) ? all_samples : 0;
++
+    cl_emit(&job->bcl, SAMPLE_STATE, state) {
+       state.coverage = 1.0f;
+-      state.mask = pipeline->sample_mask;
++      state.mask = sample_mask;
+    }
++
++   BITSET_CLEAR(dyn->dirty, MESA_VK_DYNAMIC_MS_SAMPLE_MASK);
+ }
+ 
+ void
+@@ -1789,8 +1802,18 @@ v3dX(cmd_buffer_emit_color_write_mask)(struct v3dv_cmd_buffer *cmd_buffer)
+ 
+    struct v3dv_pipeline *pipeline = cmd_buffer->state.gfx.pipeline;
+    struct v3dv_dynamic_state *v3dv_dyn = &cmd_buffer->state.dynamic;
+-   uint32_t color_write_mask = ~v3dv_dyn->color_write_enable |
+-                               pipeline->blend.color_write_masks;
++   struct vk_dynamic_graphics_state *dyn =
++      &cmd_buffer->vk.dynamic_graphics_state;
++   uint32_t color_write_mask = ~v3dv_dyn->color_write_enable;
++
++   /* Vulkan sets the bits of the enabled channels, our hardware does it the
++    * other way around.
++    */
++   const struct vk_render_pass_state *ri = &pipeline->rendering_info;
++   for (uint32_t i = 0; i < ri->color_attachment_count; i++) {
++      if (ri->color_attachment_formats[i] != VK_FORMAT_UNDEFINED)
++         color_write_mask |= (~dyn->cb.attachments[i].write_mask & 0xf) << (4 * i);
++   }
+ 
+ #if V3D_VERSION <= 42
+    /* Only 4 RTs */
+@@ -1801,8 +1824,8 @@ v3dX(cmd_buffer_emit_color_write_mask)(struct v3dv_cmd_buffer *cmd_buffer)
+       mask.mask = color_write_mask;
+    }
+ 
+-   BITSET_CLEAR(cmd_buffer->vk.dynamic_graphics_state.dirty,
+-                MESA_VK_DYNAMIC_CB_COLOR_WRITE_ENABLES);
++   BITSET_CLEAR(dyn->dirty, MESA_VK_DYNAMIC_CB_COLOR_WRITE_ENABLES);
++   BITSET_CLEAR(dyn->dirty, MESA_VK_DYNAMIC_CB_WRITE_MASKS);
+ }
+ 
+ static void
+@@ -2337,8 +2360,37 @@ v3dX(cmd_buffer_emit_configuration_bits)(struct v3dv_cmd_buffer *cmd_buffer)
+ #endif
+ 
+       config.enable_depth_offset = dyn->rs.depth_bias.enable;
++
++      if (dyn->rs.polygon_mode != VK_POLYGON_MODE_FILL) {
++         config.direct3d_wireframe_triangles_mode = true;
++         config.direct3d_point_fill_mode =
++            dyn->rs.polygon_mode == VK_POLYGON_MODE_POINT;
++      }
++
++      /* From the Vulkan spec:
++       *
++       *   "Provoking Vertex:
++       *
++       *       The vertex in a primitive from which flat shaded attribute
++       *       values are taken. This is generally the “first” vertex in the
++       *       primitive, and depends on the primitive topology."
++       *
++       * First vertex is the Direct3D style for provoking vertex. OpenGL uses
++       * the last vertex by default.
++       */
++      config.direct3d_provoking_vertex =
++         dyn->rs.provoking_vertex == VK_PROVOKING_VERTEX_MODE_FIRST_VERTEX_EXT;
++
++#if V3D_VERSION >= 71
++      if (pipeline->z_clip_enable) {
++         config.z_clipping_mode = dyn->vp.depth_clip_negative_one_to_one ?
++            V3D_Z_CLIP_MODE_MIN_ONE_TO_ONE : V3D_Z_CLIP_MODE_ZERO_TO_ONE;
++      }
++#endif
+    }
+ 
++   BITSET_CLEAR(dyn->dirty, MESA_VK_DYNAMIC_RS_POLYGON_MODE);
++   BITSET_CLEAR(dyn->dirty, MESA_VK_DYNAMIC_RS_PROVOKING_VERTEX);
+    BITSET_CLEAR(dyn->dirty, MESA_VK_DYNAMIC_RS_CULL_MODE);
+    BITSET_CLEAR(dyn->dirty, MESA_VK_DYNAMIC_RS_FRONT_FACE);
+    BITSET_CLEAR(dyn->dirty, MESA_VK_DYNAMIC_DS_DEPTH_BOUNDS_TEST_ENABLE);
+diff --git a/src/broadcom/vulkan/v3dvx_pipeline.c b/src/broadcom/vulkan/v3dvx_pipeline.c
+index 1e74d74f11074b336f25905e1122c250d2960169..0e57ebf209ac7c317dbc4527150320eff6a0dcd5 100644
+--- a/src/broadcom/vulkan/v3dvx_pipeline.c
++++ b/src/broadcom/vulkan/v3dvx_pipeline.c
+@@ -198,31 +198,11 @@ pack_cfg_bits(struct v3dv_pipeline *pipeline,
+       else
+          config.line_rasterization = V3D_LINE_RASTERIZATION_PERP_END_CAPS;
+ 
+-      if (rs && rs->polygon_mode != VK_POLYGON_MODE_FILL) {
+-         config.direct3d_wireframe_triangles_mode = true;
+-         config.direct3d_point_fill_mode =
+-            rs->polygon_mode == VK_POLYGON_MODE_POINT;
+-      }
+-
+       /* diamond-exit rasterization does not support oversample */
+       config.rasterizer_oversample_mode =
+          (config.line_rasterization == V3D_LINE_RASTERIZATION_PERP_END_CAPS &&
+           pipeline->msaa) ? 1 : 0;
+ 
+-      /* From the Vulkan spec:
+-       *
+-       *   "Provoking Vertex:
+-       *
+-       *       The vertex in a primitive from which flat shaded attribute
+-       *       values are taken. This is generally the “first” vertex in the
+-       *       primitive, and depends on the primitive topology."
+-       *
+-       * First vertex is the Direct3D style for provoking vertex. OpenGL uses
+-       * the last vertex by default.
+-       */
+-      config.direct3d_provoking_vertex = !rs ||
+-         rs->provoking_vertex == VK_PROVOKING_VERTEX_MODE_FIRST_VERTEX_EXT;
+-
+       config.blend_enable = pipeline->blend.enables != 0 &&
+          !pipeline->blend.use_software;
+ 
+@@ -240,12 +220,11 @@ pack_cfg_bits(struct v3dv_pipeline *pipeline,
+       bool z_clamp_enable = rs && rs->depth_clamp_enable;
+       bool z_clip_enable = rs && vk_rasterization_state_depth_clip_enable(rs);
+ 
+-      if (z_clip_enable) {
+-         config.z_clipping_mode = pipeline->negative_one_to_one ?
+-	    V3D_Z_CLIP_MODE_MIN_ONE_TO_ONE : V3D_Z_CLIP_MODE_ZERO_TO_ONE;
+-      } else {
+-         config.z_clipping_mode = V3D_Z_CLIP_MODE_NONE;
+-      }
++      /* If clipping is enabled the actual mode depends on dynamic state, so it
++       * is set when we emit the packet.
++       */
++      pipeline->z_clip_enable = z_clip_enable;
++      config.z_clipping_mode = V3D_Z_CLIP_MODE_NONE;
+ 
+       config.z_clamp_mode = z_clamp_enable;
+ #endif

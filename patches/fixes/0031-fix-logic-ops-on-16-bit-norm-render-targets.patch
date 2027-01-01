@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JeffQCD <143429883+JeffQCD@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 12:30:02 -0300
+Subject: [PATCH] broadcom/compiler: fix logic ops on 16-bit norm render
+ targets
+
+These render targets store integers in the TLB, but logic ops handled
+unorm colors as 8-bit and snorm colors as if they were already integers.
+Convert the colors to 16-bit integers first and do the logic op on them.
+
+Generated-by: LLM
+---
+ src/broadcom/compiler/v3d_nir_lower_logic_ops.c | 4 +++-
+ src/broadcom/compiler/vir.c                     | 5 ++++-
+ 2 files changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/src/broadcom/compiler/v3d_nir_lower_logic_ops.c b/src/broadcom/compiler/v3d_nir_lower_logic_ops.c
+index 7a48e6924732d3378cb1e13f83d1de91a6487d08..295fea79ea0cf43e3621865fa9ff7d444d6d11b2 100644
+--- a/src/broadcom/compiler/v3d_nir_lower_logic_ops.c
++++ b/src/broadcom/compiler/v3d_nir_lower_logic_ops.c
+@@ -281,7 +281,9 @@ v3d_nir_emit_logic_op(struct v3d_compile *c, nir_builder *b,
+                         pack_unorm_rgb10a2, unpack_unorm_rgb10a2);
+         }
+ 
+-        if (util_format_is_unorm(c->fs_key->color_fmt[rt].format)) {
++        /* 16-bit norm colors have already been converted to integer. */
++        if (util_format_is_unorm(c->fs_key->color_fmt[rt].format) &&
++            !(c->fs_key->norm_16 & (1 << rt))) {
+                 return v3d_emit_logic_op_unorm(
+                         c, b, src_chans, dst_chans, rt, 0,
+                         nir_pack_unorm_4x8, nir_unpack_unorm_4x8);
+diff --git a/src/broadcom/compiler/vir.c b/src/broadcom/compiler/vir.c
+index f1ab103c278a4a09533e75bb4c2eca8726e50308..c5c0fdb378af72a8dd39c0dc0ac4495993ba1f28 100644
+--- a/src/broadcom/compiler/vir.c
++++ b/src/broadcom/compiler/vir.c
+@@ -1455,8 +1455,11 @@ v3d_nir_lower_fs_early(struct v3d_compile *c)
+ 
+         NIR_PASS(_, c->s, v3d_nir_remove_unused_color_writes, c);
+ 
+-        NIR_PASS(_, c->s, v3d_nir_lower_logic_ops, c);
++        /* Logic ops on 16-bit norm render targets work on the integer values
++         * stored in the TLB, so convert the colors first.
++         */
+         NIR_PASS(_, c->s, v3d_nir_lower_16bit_norm, c);
++        NIR_PASS(_, c->s, v3d_nir_lower_logic_ops, c);
+         NIR_PASS(_, c->s, v3d_nir_lower_tlb_loads, c);
+ }
+ 

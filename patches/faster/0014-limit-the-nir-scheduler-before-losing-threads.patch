@@ -1,0 +1,271 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JeffQCD <143429883+JeffQCD@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 20:17:08 -0300
+Subject: [PATCH] broadcom/compiler: limit the NIR scheduler before losing
+ threads
+
+The NIR scheduler can start a lot of independent paths before finishing
+any of them, which makes some shaders run out of registers.
+
+Add an option to limit how far ahead it can look for instructions that
+don't free registers, and use it in two new compile strategies: one before
+lowering the thread count and another one before the fallback scheduler.
+It makes other shaders longer, so it is not used by default.
+
+Generated-by: LLM
+---
+ src/broadcom/compiler/v3d_compiler.h |  3 ++
+ src/broadcom/compiler/vir.c          | 39 ++++++++++++++++----------
+ src/compiler/nir/nir_schedule.c      | 41 ++++++++++++++++++++++++++++
+ src/compiler/nir/nir_schedule.h      |  7 +++++
+ 4 files changed, 76 insertions(+), 14 deletions(-)
+
+diff --git a/src/broadcom/compiler/v3d_compiler.h b/src/broadcom/compiler/v3d_compiler.h
+index bc8911fe92cb63791059be1cd41ca7c463c549f5..84a54bee2b05a97517a9d31b35f122b66b6188b8 100644
+--- a/src/broadcom/compiler/v3d_compiler.h
++++ b/src/broadcom/compiler/v3d_compiler.h
+@@ -695,6 +695,9 @@ struct v3d_compile {
+          */
+         bool fallback_scheduler;
+ 
++        /* If not zero, nir_schedule_options::window */
++        uint32_t sched_window;
++
+         /* Disable TMU pipelining. This may increase the chances of being able
+          * to compile shaders with high register pressure that require to emit
+          * TMU spills.
+diff --git a/src/broadcom/compiler/vir.c b/src/broadcom/compiler/vir.c
+index 7ce284a3530468a9a319cf568efcb76304c52c6f..4537d80a3163352020984df513f1fbbd70e8777c 100644
+--- a/src/broadcom/compiler/vir.c
++++ b/src/broadcom/compiler/vir.c
+@@ -567,6 +567,7 @@ struct v3d_compiler_strategy {
+         bool move_buffer_loads;
+         bool disable_tmu_pipelining;
+         uint32_t max_tmu_spills;
++        uint32_t sched_window;
+ };
+ 
+ static struct v3d_compile *
+@@ -596,6 +597,7 @@ vir_compile_init(const struct v3d_compiler *compiler,
+         c->min_threads_for_reg_alloc = strategy->min_threads;
+         c->max_tmu_spills = strategy->max_tmu_spills;
+         c->fallback_scheduler = fallback_scheduler;
++        c->sched_window = strategy->sched_window;
+         c->disable_general_tmu_sched = strategy->disable_general_tmu_sched;
+         c->disable_tmu_pipelining = strategy->disable_tmu_pipelining;
+         c->disable_constant_ubo_load_sorting = strategy->disable_ubo_load_sorting;
+@@ -2183,6 +2185,7 @@ v3d_attempt_compile(struct v3d_compile *c)
+                  * shaders to hit 4 threads.
+                  */
+                 .threshold = c->threads == 4 ? 24 : 48,
++                .window = c->sched_window,
+ 
+                 /* Vertex shaders share the same memory for inputs and outputs,
+                  * fragment and geometry shaders do not.
+@@ -2264,23 +2267,29 @@ int v3d_shaderdb_dump(struct v3d_compile *c,
+  * to contribute to register pressure in order to be able to compile the
+  * shader successfully while meeting thread count requirements.
+  *
+- * Note that strategies 4 ("disable TMU pipelining") and 5 ("fallback
+- * scheduler") are kept as separate entries: 4 uses the normal scheduler and
+- * is the best result for a number of shaders, while 5 (the last entry, which
++ * Note that strategies 5 ("disable TMU pipelining") and 7 ("fallback
++ * scheduler") are kept as separate entries: 5 uses the normal scheduler and
++ * is the best result for a number of shaders, while 7 (the last entry, which
+  * vir_compile_init flags as the fallback scheduler) is the last resort.
+  *
++ * Limiting how far the NIR scheduler can look for instructions (strategies 2
++ * and 6) helps shaders with a lot of independent paths, but it makes others
++ * longer, so we only do it when the alternative is losing threads or spilling.
++ *
+  * V3D 4.1+ has a min thread count of 2, but we can use 1 here to also
+  * cover previous hardware as well (meaning that we are not limiting
+  * register allocation to any particular thread count). This is fine
+  * because v3d_nir_to_vir will cap this to the actual minimum.
+  */
+ static const struct v3d_compiler_strategy strategies[] = {
+-        /*0*/ { "default",                        4, 4, false, false, false, false, false, false,  0 },
+-        /*1*/ { "disable 4t pressure opts",       4, 4, true,  true,  true,  true,  false, false,  0 },
+-        /*2*/ { "lower thread count",             2, 1, false, false, false, false, false, false, -1 },
+-        /*3*/ { "disable 2t pressure opts",       2, 1, true,  true,  true,  true,  true,  false, -1 },
+-        /*4*/ { "disable TMU pipelining (2t)",    2, 1, true,  true,  true,  true,  true,  true,  -1 },
+-        /*5*/ { "fallback scheduler",             2, 1, true,  true,  true,  true,  true,  true,  -1 }
++        /*0*/ { "default",                        4, 4, false, false, false, false, false, false,  0,  0 },
++        /*1*/ { "disable 4t pressure opts",       4, 4, true,  true,  true,  true,  false, false,  0,  0 },
++        /*2*/ { "4t scheduling window",           4, 4, false, false, false, false, false, false,  0, 24 },
++        /*3*/ { "lower thread count",             2, 1, false, false, false, false, false, false, -1,  0 },
++        /*4*/ { "disable 2t pressure opts",       2, 1, true,  true,  true,  true,  true,  false, -1,  0 },
++        /*5*/ { "disable TMU pipelining (2t)",    2, 1, true,  true,  true,  true,  true,  true,  -1,  0 },
++        /*6*/ { "2t scheduling window",           2, 1, false, false, false, false, true,  false, -1, 24 },
++        /*7*/ { "fallback scheduler",             2, 1, true,  true,  true,  true,  true,  true,  -1,  0 }
+ };
+ 
+ /**
+@@ -2320,15 +2329,17 @@ skip_compile_strategy(struct v3d_compile *c, uint32_t idx)
+     * assume any shader with difficult RA most likely has UBO / SSBO loads so
+     * we never try to skip it.
+     */
+-   case 3:
++   case 4:
+           assert(c->threads < 4);
+           return false;
+    /* TMU pipelining: skip if we didn't pipeline any TMU ops */
+-   case 4:
++   case 5:
+            return !c->pipelined_any_tmu;
+-   /* Strategy 2 ("lower thread count") changes spilling behaviour and is
+-    * handled by the max_tmu_spills guard above; strategy 5 (fallback
+-    * scheduler) is the last resort and is never skipped.
++   /* Strategies 2 and 6 (scheduling window) change the order of the
++    * instructions, so they are never skipped. Strategy 3 ("lower thread
++    * count") changes spilling behaviour and is handled by the max_tmu_spills
++    * guard above; strategy 7 (fallback scheduler) is the last resort and is
++    * never skipped.
+     */
+    default:
+            return false;
+diff --git a/src/compiler/nir/nir_schedule.c b/src/compiler/nir/nir_schedule.c
+index 25410738749f488ba2d7ad47f034c5d79b315d41..83e29033f6d5e258ec913c1d36e7054f5ca0c5ac 100644
+--- a/src/compiler/nir/nir_schedule.c
++++ b/src/compiler/nir/nir_schedule.c
+@@ -64,6 +64,9 @@ typedef struct {
+    nir_instr *instr;
+    bool partially_evaluated_path;
+ 
++   /* Position of the instruction in the block before scheduling. */
++   unsigned original_index;
++
+    /* Approximate estimate of the delay between starting this instruction and
+     * its results being available.
+     *
+@@ -109,6 +112,9 @@ typedef struct {
+     */
+    int pressure;
+ 
++   /* Last original_index that nir_schedule_options::window allows. */
++   unsigned window_end;
++
+    /* Options specified by the backend */
+    const nir_schedule_options *options;
+ } nir_schedule_scoreboard;
+@@ -682,6 +688,13 @@ nir_schedule_choose_instruction_fallback(nir_schedule_scoreboard *scoreboard)
+    return chosen;
+ }
+ 
++static bool
++nir_schedule_in_window(nir_schedule_scoreboard *scoreboard,
++                       nir_schedule_node *n)
++{
++   return n->original_index <= scoreboard->window_end;
++}
++
+ /**
+  * Chooses an instruction to schedule using the Goodman/Hsu (1988) CSP (Code
+  * Scheduling for Parallelism) heuristic.
+@@ -698,6 +711,9 @@ nir_schedule_choose_instruction_csp(nir_schedule_scoreboard *scoreboard)
+     * cost.
+     */
+    list_for_each_entry(nir_schedule_node, n, &scoreboard->dag->heads, dag.link) {
++      if (!nir_schedule_in_window(scoreboard, n))
++         continue;
++
+       if (scoreboard->time < n->ready_time)
+          continue;
+ 
+@@ -716,6 +732,9 @@ nir_schedule_choose_instruction_csp(nir_schedule_scoreboard *scoreboard)
+ 
+    /* Otherwise, choose the leader with the maximum cost. */
+    list_for_each_entry(nir_schedule_node, n, &scoreboard->dag->heads, dag.link) {
++      if (!nir_schedule_in_window(scoreboard, n))
++         continue;
++
+       if (!chosen || chosen->max_delay < n->max_delay)
+          chosen = n;
+    }
+@@ -778,6 +797,9 @@ nir_schedule_choose_instruction_csr(nir_schedule_scoreboard *scoreboard)
+ 
+    /* Find a partially evaluated path and try to finish it off */
+    list_for_each_entry(nir_schedule_node, n, &scoreboard->dag->heads, dag.link) {
++      if (!nir_schedule_in_window(scoreboard, n))
++         continue;
++
+       if (n->partially_evaluated_path &&
+           (!chosen || chosen->max_delay < n->max_delay)) {
+          chosen = n;
+@@ -801,6 +823,9 @@ nir_schedule_choose_instruction_csr(nir_schedule_scoreboard *scoreboard)
+     * XXX: Should this prioritize ready?
+     */
+    list_for_each_entry(nir_schedule_node, n, &scoreboard->dag->heads, dag.link) {
++      if (!nir_schedule_in_window(scoreboard, n))
++         continue;
++
+       if (nir_schedule_regs_freed(scoreboard, n) != 0)
+          continue;
+ 
+@@ -819,6 +844,9 @@ nir_schedule_choose_instruction_csr(nir_schedule_scoreboard *scoreboard)
+ 
+    /* Pick the max delay of the remaining ready set. */
+    list_for_each_entry(nir_schedule_node, n, &scoreboard->dag->heads, dag.link) {
++      if (!nir_schedule_in_window(scoreboard, n))
++         continue;
++
+       if (n->ready_time > scoreboard->time)
+          continue;
+       if (!chosen || chosen->max_delay < n->max_delay)
+@@ -835,6 +863,9 @@ nir_schedule_choose_instruction_csr(nir_schedule_scoreboard *scoreboard)
+ 
+    /* Pick the max delay of the remaining leaders. */
+    list_for_each_entry(nir_schedule_node, n, &scoreboard->dag->heads, dag.link) {
++      if (!nir_schedule_in_window(scoreboard, n))
++         continue;
++
+       if (!chosen || chosen->max_delay < n->max_delay)
+          chosen = n;
+    }
+@@ -1047,6 +1078,14 @@ static void
+ nir_schedule_instructions(nir_schedule_scoreboard *scoreboard, nir_block *block)
+ {
+    while (!list_is_empty(&scoreboard->dag->heads)) {
++      scoreboard->window_end = UINT_MAX;
++      if (scoreboard->options->window) {
++         unsigned first = UINT_MAX;
++         list_for_each_entry(nir_schedule_node, n, &scoreboard->dag->heads, dag.link)
++            first = MIN2(first, n->original_index);
++         scoreboard->window_end = first + scoreboard->options->window;
++      }
++
+       if (debug) {
+          fprintf(stderr, "current list:\n");
+          dump_state(scoreboard);
+@@ -1144,11 +1183,13 @@ nir_schedule_block(nir_schedule_scoreboard *scoreboard, nir_block *block)
+ 
+    scoreboard->dag = dag_create(mem_ctx);
+ 
++   unsigned index = 0;
+    nir_foreach_instr(instr, block) {
+       nir_schedule_node *n =
+          rzalloc(mem_ctx, nir_schedule_node);
+ 
+       n->instr = instr;
++      n->original_index = index++;
+       n->delay = nir_schedule_get_delay(scoreboard, instr);
+       dag_init_node(scoreboard->dag, &n->dag);
+ 
+diff --git a/src/compiler/nir/nir_schedule.h b/src/compiler/nir/nir_schedule.h
+index 9f884f8691a532b9c1f855a9f3d5125982fedf56..696fe5f47b048383ba8ac004e6ed7ba9fe29b8a6 100644
+--- a/src/compiler/nir/nir_schedule.h
++++ b/src/compiler/nir/nir_schedule.h
+@@ -58,6 +58,13 @@ typedef struct nir_schedule_options {
+     * will try to reduce register usage.
+     */
+    int threshold;
++   /* If not zero, the scheduler can only move an instruction that doesn't free
++    * registers up to this many places ahead of the first instruction that is
++    * still pending, in the original order of the block. Without a limit it can
++    * start a lot of independent paths before finishing any of them, which is
++    * bad for register pressure.
++    */
++   unsigned window;
+    /* If set, instead of trying to optimise parallelism, the scheduler will try
+     * to always minimise register pressure. This can be used as a fallback when
+     * register allocation fails so that it can at least try to generate a

@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JeffQCD <143429883+JeffQCD@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 12:01:50 -0300
+Subject: [PATCH] broadcom/compiler: track per-sample color output for each
+ render target
+
+Logic ops that read the destination need per-sample output with MSAA, but
+they don't apply to float and sRGB render targets. We enabled per-sample
+output for the whole shader, so those targets were written from sample
+colors that were never set.
+
+Generated-by: LLM
+---
+ src/broadcom/compiler/nir_to_vir.c              | 9 +++++----
+ src/broadcom/compiler/v3d_compiler.h            | 3 ++-
+ src/broadcom/compiler/v3d_nir_lower_logic_ops.c | 2 +-
+ 3 files changed, 8 insertions(+), 6 deletions(-)
+
+diff --git a/src/broadcom/compiler/nir_to_vir.c b/src/broadcom/compiler/nir_to_vir.c
+index 6203d3ffeeae94b8079870722d7c0a4f332ac71e..16513a4cbafa203b4defcbcf65be5f22ec45a985 100644
+--- a/src/broadcom/compiler/nir_to_vir.c
++++ b/src/broadcom/compiler/nir_to_vir.c
+@@ -2100,8 +2100,8 @@ vir_tlb_color_specifier(struct v3d_compile *c, unsigned rt)
+         int num_components = glsl_get_vector_elements(var->type);
+         uint8_t spec = 0;
+ 
+-        spec |= c->msaa_per_sample_output ? TLB_SAMPLE_MODE_PER_SAMPLE :
+-                                            TLB_SAMPLE_MODE_PER_PIXEL;
++        spec |= c->msaa_per_sample_output & (1 << rt) ?
++                TLB_SAMPLE_MODE_PER_SAMPLE : TLB_SAMPLE_MODE_PER_PIXEL;
+         spec |= (7 - rt) << TLB_RENDER_TARGET_SHIFT;
+ 
+         if (c->fs_key->swap_color_rb & (1 << rt))
+@@ -2165,9 +2165,10 @@ vir_emit_tlb_color_write(struct v3d_compile *c, unsigned rt,
+                 num_components = MAX2(num_components, 3);
+         assert(num_components != 0);
+ 
+-        int num_samples = c->msaa_per_sample_output ? V3D_MAX_SAMPLES : 1;
++        bool per_sample = c->msaa_per_sample_output & (1 << rt);
++        int num_samples = per_sample ? V3D_MAX_SAMPLES : 1;
+         for (int i = 0; i < num_samples; i++) {
+-                struct qreg *color = c->msaa_per_sample_output ?
++                struct qreg *color = per_sample ?
+                         &c->sample_colors[(rt * V3D_MAX_SAMPLES + i) * 4] :
+                         &c->outputs[var->data.driver_location * 4];
+ 
+diff --git a/src/broadcom/compiler/v3d_compiler.h b/src/broadcom/compiler/v3d_compiler.h
+index 496f620d2f909d379101498568fefdb77d83eaf0..f6785cba23477a5c12dcb5a7cdc2114fd9d6c943 100644
+--- a/src/broadcom/compiler/v3d_compiler.h
++++ b/src/broadcom/compiler/v3d_compiler.h
+@@ -687,7 +687,8 @@ struct v3d_compile {
+          */
+         struct v3d_interp_input *interp;
+         struct qreg *outputs;
+-        bool msaa_per_sample_output;
++        /* Render targets with a different color for each sample */
++        uint8_t msaa_per_sample_output;
+ 
+         /* Cache of TLB color and Depth/Stencil reads, should the shader have any.
+          * For Color, we have a vec4 per sample for each possible RT.
+diff --git a/src/broadcom/compiler/v3d_nir_lower_logic_ops.c b/src/broadcom/compiler/v3d_nir_lower_logic_ops.c
+index bb47ea425545b9c8720e2ab9a6a679c665fa15ff..2cb1431b5a3e235a332960f4dc91793995d2ca47 100644
+--- a/src/broadcom/compiler/v3d_nir_lower_logic_ops.c
++++ b/src/broadcom/compiler/v3d_nir_lower_logic_ops.c
+@@ -302,7 +302,7 @@ v3d_nir_lower_logic_op_instr(struct v3d_compile *c,
+ 
+         const int logic_op = c->fs_key->logicop_func;
+         if (c->fs_key->msaa && logicop_depends_on_dst_color(logic_op)) {
+-                c->msaa_per_sample_output = true;
++                c->msaa_per_sample_output |= 1 << rt;
+ 
+                 nir_src *offset = &intr->src[1];
+                 nir_alu_type type = nir_intrinsic_src_type(intr);

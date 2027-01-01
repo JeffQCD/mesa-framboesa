@@ -1,0 +1,224 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JeffQCD <143429883+JeffQCD@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 12:59:15 -0300
+Subject: [PATCH] v3dv: check the bounds of constant UBO loads on the CPU
+
+With robustBufferAccess the shader did the bounds check of every UBO
+load, which also prevented us from sharing a unifa write between loads.
+When the buffer index and the offset are constant, do the check when we
+write the address of the load to the uniform stream instead.
+
+We only check the start of each sequence of ldunifa, so limit it to the
+padding that we already add at the end of every buffer.
+
+Generated-by: LLM
+---
+ src/broadcom/compiler/nir_to_vir.c   | 22 ++++++++++++++++++--
+ src/broadcom/compiler/v3d_compiler.h | 14 +++++++++++++
+ src/broadcom/compiler/vir.c          | 30 +++++++++++++++++++++++++---
+ src/broadcom/compiler/vir_dump.c     |  6 ++++++
+ src/broadcom/vulkan/v3dv_uniforms.c  | 14 +++++++++++++
+ 5 files changed, 81 insertions(+), 5 deletions(-)
+
+diff --git a/src/broadcom/compiler/nir_to_vir.c b/src/broadcom/compiler/nir_to_vir.c
+index 93de783cef3561f5bb405459021629f56e918953..74b2f88957431af98441f42fcf777aaec1306c8a 100644
+--- a/src/broadcom/compiler/nir_to_vir.c
++++ b/src/broadcom/compiler/nir_to_vir.c
+@@ -3768,13 +3768,26 @@ ntq_emit_load_unifa(struct v3d_compile *c, nir_intrinsic_instr *instr)
+          */
+         bool skip_unifa = false;
+         uint32_t ldunifa_skips = 0;
++
++        /* The bounds check of these is done by the driver, only for the start
++         * of the sequence, so we need to limit how far a sequence can go.
++         */
++        const bool is_robust_ubo = is_ubo && !is_address && !dynamic_src &&
++                                   c->key->robust_uniform_access;
++        const uint32_t load_end = const_offset +
++                align((value_skips + nir_intrinsic_dest_components(instr)) *
++                      (bit_size / 8), 4);
++
+         if (dynamic_src) {
+                 c->current_unifa_block = NULL;
+         } else if (c->cur_block == c->current_unifa_block &&
+                    c->current_unifa_is_ubo == !is_ssbo &&
+                    c->current_unifa_index == index &&
+                    c->current_unifa_offset <= const_offset &&
+-                   c->current_unifa_offset + max_unifa_skip_dist >= const_offset) {
++                   c->current_unifa_offset + max_unifa_skip_dist >= const_offset &&
++                   (!is_robust_ubo ||
++                    load_end - c->current_unifa_start <=
++                    MAX_ROBUST_UNIFA_SEQUENCE_SIZE)) {
+                 skip_unifa = true;
+                 ldunifa_skips = (const_offset - c->current_unifa_offset) / 4;
+         } else {
+@@ -3782,6 +3795,9 @@ ntq_emit_load_unifa(struct v3d_compile *c, nir_intrinsic_instr *instr)
+                 c->current_unifa_is_ubo = !is_ssbo;
+                 c->current_unifa_index = index;
+                 c->current_unifa_offset = const_offset;
++                c->current_unifa_start = const_offset;
++                assert(!is_robust_ubo || load_end - const_offset <=
++                       MAX_ROBUST_UNIFA_SEQUENCE_SIZE);
+         }
+ 
+         if (!skip_unifa && is_address) {
+@@ -3801,7 +3817,9 @@ ntq_emit_load_unifa(struct v3d_compile *c, nir_intrinsic_instr *instr)
+                 struct qinst *prev_inst =
+                         (struct qinst *)c->cur_block->instructions.prev;
+                 struct qreg base_offset = !is_ssbo ?
+-                        vir_uniform(c, QUNIFORM_UBO_ADDR,
++                        vir_uniform(c, is_robust_ubo ?
++                                       QUNIFORM_UBO_ADDR_ROBUST :
++                                       QUNIFORM_UBO_ADDR,
+                                     v3d_unit_data_create(index, const_offset)) :
+                         vir_uniform(c, QUNIFORM_SSBO_OFFSET, index);
+ 
+diff --git a/src/broadcom/compiler/v3d_compiler.h b/src/broadcom/compiler/v3d_compiler.h
+index ea7640eed48bb086ad623e354ec7ec5688d54d27..ef9f8713d32a1d4d69c9307374a6da319ff489ac 100644
+--- a/src/broadcom/compiler/v3d_compiler.h
++++ b/src/broadcom/compiler/v3d_compiler.h
+@@ -68,6 +68,14 @@
+  */
+ #define MAX_UNIFA_SKIP_DISTANCE 16
+ 
++/**
++ * Maximum size in bytes of a sequence of constant UBO loads that share a unifa
++ * write when robust access is enabled. The driver only checks that the start of
++ * the sequence is in bounds, so the rest of it (and the 4 bytes that ldunifa
++ * prefetches) must fit in the padding that it adds at the end of every buffer.
++ */
++#define MAX_ROBUST_UNIFA_SEQUENCE_SIZE 64
++
+ struct nir_builder;
+ 
+ struct v3d_fs_inputs {
+@@ -225,6 +233,11 @@ enum quniform_contents {
+ 
+         QUNIFORM_UBO_ADDR,
+ 
++        /* Same as QUNIFORM_UBO_ADDR, but the driver replaces an offset that is
++         * out of bounds with 0.
++         */
++        QUNIFORM_UBO_ADDR_ROBUST,
++
+         QUNIFORM_TEXRECT_SCALE_X,
+         QUNIFORM_TEXRECT_SCALE_Y,
+ 
+@@ -773,6 +786,7 @@ struct v3d_compile {
+         struct qblock *current_unifa_block;
+         int32_t current_unifa_index;
+         uint32_t current_unifa_offset;
++        uint32_t current_unifa_start;
+         bool current_unifa_is_ubo;
+ 
+         /* State for whether we're executing on each channel currently.  0 if
+diff --git a/src/broadcom/compiler/vir.c b/src/broadcom/compiler/vir.c
+index 1e5e0b869322cf0afb6b3c3c6853843b71c61204..834bcb72515720ae86d8e530775d99a40d26829a 100644
+--- a/src/broadcom/compiler/vir.c
++++ b/src/broadcom/compiler/vir.c
+@@ -2032,14 +2032,38 @@ v3d_nir_lower_subgroup_intrinsics(nir_shader *s, struct v3d_compile *c)
+         return progress;
+ }
+ 
++/* With a constant buffer index and a constant offset, the driver can do the
++ * bounds check when it writes the address of the load to the uniform stream
++ * (see QUNIFORM_UBO_ADDR_ROBUST), so the shader doesn't need to do it.
++ */
++static bool
++ubo_load_has_driver_bounds_check(const struct v3d_compile *c,
++                                 const nir_intrinsic_instr *intr)
++{
++        if (!nir_src_is_const(intr->src[0]) || !nir_src_is_const(intr->src[1]))
++                return false;
++
++        /* Inline uniform buffers don't have padding at the end */
++        const uint32_t index = nir_src_as_uint(intr->src[0]);
++        if (c->compiler->max_inline_uniform_buffers > 0 &&
++            index < c->compiler->max_inline_uniform_buffers) {
++                return false;
++        }
++
++        /* Both must fit in v3d_unit_data_create(), with the index plus 1 */
++        return index < 0xff && nir_src_as_uint(intr->src[1]) < (1 << 24);
++}
++
+ static bool
+ should_lower_robustness(const nir_intrinsic_instr *intr, const void *data)
+ {
+-        const struct v3d_key *key = data;
++        const struct v3d_compile *c = data;
++        const struct v3d_key *key = c->key;
+ 
+         switch (intr->intrinsic) {
+         case nir_intrinsic_load_ubo:
+-                return key->robust_uniform_access;
++                return key->robust_uniform_access &&
++                       !ubo_load_has_driver_bounds_check(c, intr);
+ 
+         case nir_intrinsic_load_ssbo:
+         case nir_intrinsic_store_ssbo:
+@@ -2207,7 +2231,7 @@ v3d_attempt_compile(struct v3d_compile *c)
+                 NIR_PASS(_, c->s, nir_opt_constant_folding);
+ 
+                 NIR_PASS(_, c->s, nir_lower_robust_access,
+-                         should_lower_robustness, c->key);
++                         should_lower_robustness, c);
+                 c->robust_access_lowered = true;
+         }
+ 
+diff --git a/src/broadcom/compiler/vir_dump.c b/src/broadcom/compiler/vir_dump.c
+index e09407b8e34e9025d5a18cc22cce82673093c510..92ea2c08a12ac0f99b41ad37b300b82c53409a56 100644
+--- a/src/broadcom/compiler/vir_dump.c
++++ b/src/broadcom/compiler/vir_dump.c
+@@ -110,6 +110,12 @@ vir_dump_uniform(enum quniform_contents contents,
+                                        v3d_unit_data_get_offset(data));
+                 break;
+ 
++        case QUNIFORM_UBO_ADDR_ROBUST:
++                return ralloc_asprintf(NULL, "robust_ubo[%d]+0x%x",
++                                       v3d_unit_data_get_unit(data),
++                                       v3d_unit_data_get_offset(data));
++                break;
++
+         case QUNIFORM_SSBO_OFFSET:
+                 return ralloc_asprintf(NULL, "ssbo[%d]", data);
+                 break;
+diff --git a/src/broadcom/vulkan/v3dv_uniforms.c b/src/broadcom/vulkan/v3dv_uniforms.c
+index c54ad7cdf0d147ecfc3a6be75fb8042051947ff4..dea9df116697e6161b3b69357a1c825900b28d71 100644
+--- a/src/broadcom/vulkan/v3dv_uniforms.c
++++ b/src/broadcom/vulkan/v3dv_uniforms.c
+@@ -225,6 +225,10 @@ write_ubo_ssbo_uniforms(struct v3dv_cmd_buffer *cmd_buffer,
+                         uint32_t data,
+                         struct bo_list *bos)
+ {
++   const bool robust = content == QUNIFORM_UBO_ADDR_ROBUST;
++   if (robust)
++      content = QUNIFORM_UBO_ADDR;
++
+    struct v3dv_descriptor_state *descriptor_state =
+       v3dv_cmd_buffer_get_descriptor_state(cmd_buffer, pipeline);
+ 
+@@ -294,6 +298,15 @@ write_ubo_ssbo_uniforms(struct v3dv_cmd_buffer *cmd_buffer,
+        */
+       assert(descriptor);
+ 
++      /* The compiler leaves the bounds check of loads with a constant offset
++       * to us. The loads that follow in the same sequence can go past the
++       * range, but not past the padding of the buffer (see
++       * get_buffer_memory_requirements()).
++       */
++      STATIC_ASSERT(MAX_ROBUST_UNIFA_SEQUENCE_SIZE <= V3D_TFU_READAHEAD_SIZE);
++      if (robust && offset >= descriptor->range)
++         offset = 0;
++
+       if (content == QUNIFORM_GET_SSBO_SIZE ||
+           content == QUNIFORM_GET_UBO_SIZE) {
+          cl_aligned_u32(uniforms, descriptor->range);
+@@ -550,6 +563,7 @@ v3dv_write_uniforms_wg_offsets(struct v3dv_cmd_buffer *cmd_buffer,
+ 
+       case QUNIFORM_SSBO_OFFSET:
+       case QUNIFORM_UBO_ADDR:
++      case QUNIFORM_UBO_ADDR_ROBUST:
+       case QUNIFORM_GET_SSBO_SIZE:
+       case QUNIFORM_GET_UBO_SIZE:
+          write_ubo_ssbo_uniforms(cmd_buffer, pipeline, variant->stage, &uniforms,

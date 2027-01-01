@@ -1,0 +1,127 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JeffQCD <143429883+JeffQCD@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 13:54:48 -0300
+Subject: [PATCH] v3dv: import images that lack the TFU readahead padding
+
+Since 538b9a8cee5 ("v3dv: add TFU readead for all images and buffers") the
+size we report for every image includes 64 bytes of padding. Other drivers
+and allocators don't know about it, so when an image takes an exact number of
+pages, as a linear 1920x1080 RGBA8 does, the memory they allocated is smaller
+than that and we refused to import it. Programs that draw directly to the
+buffers of the display lost their GPU path.
+
+Accept dedicated imports that are only missing the padding, and don't use the
+TFU for copies and blits that read from them, since there are other paths for
+those.
+
+Fixes: 538b9a8cee5 ("v3dv: add TFU readead for all images and buffers")
+Generated-by: LLM
+---
+ src/broadcom/vulkan/v3dv_device.c    | 22 ++++++++++++++++++----
+ src/broadcom/vulkan/v3dv_meta_copy.c | 24 +++++++++++++++++++++++-
+ 2 files changed, 41 insertions(+), 5 deletions(-)
+
+diff --git a/src/broadcom/vulkan/v3dv_device.c b/src/broadcom/vulkan/v3dv_device.c
+index 798d64e674cbb03d5f407fda87ced76f63497d44..1caf2b6a9b62e7d343ab413cb03e44eb04c7d06d 100644
+--- a/src/broadcom/vulkan/v3dv_device.c
++++ b/src/broadcom/vulkan/v3dv_device.c
+@@ -2650,6 +2650,7 @@ v3dv_AllocateMemory(VkDevice _device,
+    const struct wsi_memory_allocate_info *wsi_info = NULL;
+    const VkImportMemoryFdInfoKHR *fd_info = NULL;
+    const VkMemoryAllocateFlagsInfo *flags_info = NULL;
++   const VkMemoryDedicatedAllocateInfo *dedicated_info = NULL;
+    vk_foreach_struct_const(sType, ext, pAllocateInfo->pNext) {
+       switch ((unsigned)sType) {
+       case VK_STRUCTURE_TYPE_WSI_MEMORY_ALLOCATE_INFO_MESA:
+@@ -2662,9 +2663,7 @@ v3dv_AllocateMemory(VkDevice _device,
+          flags_info = ext;
+          break;
+       case VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO:
+-         /* We don't have particular optimizations associated with memory
+-          * allocations that won't be suballocated to multiple resources.
+-          */
++         dedicated_info = ext;
+          break;
+       case VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO:
+          /* The mask of handle types specified here must be supported
+@@ -2688,8 +2687,23 @@ v3dv_AllocateMemory(VkDevice _device,
+    } else if (fd_info && fd_info->handleType) {
+       assert(fd_info->handleType == VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT ||
+              fd_info->handleType == VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT);
++
++      /* The size we report for images includes padding for the TFU readahead
++       * that other drivers don't know about, so an image they allocated may
++       * be too small only because of it. Import it anyway: we don't use the
++       * TFU to read from images that don't have the padding.
++       */
++      uint64_t import_size = pAllocateInfo->allocationSize;
++      if (dedicated_info && dedicated_info->image != VK_NULL_HANDLE) {
++         off_t real_size = lseek(fd_info->fd, 0, SEEK_END);
++         lseek(fd_info->fd, 0, SEEK_SET);
++         if (real_size > 0 && (uint64_t) real_size < import_size &&
++             import_size - real_size <= V3D_TFU_READAHEAD_SIZE)
++            import_size = real_size;
++      }
++
+       result = device_import_bo(device, pAllocator,
+-                                fd_info->fd, pAllocateInfo->allocationSize, &mem->bo,
++                                fd_info->fd, import_size, &mem->bo,
+                                 VK_OBJECT_TYPE_DEVICE_MEMORY,
+                                 vk_object_to_u64_handle(&mem->vk.base));
+       if (result == VK_SUCCESS)
+diff --git a/src/broadcom/vulkan/v3dv_meta_copy.c b/src/broadcom/vulkan/v3dv_meta_copy.c
+index 48ac51cd3f2af7baef67f224451d093a5a64cdc3..d65e267f97c6b37d9b295361df807acf246de8f9 100644
+--- a/src/broadcom/vulkan/v3dv_meta_copy.c
++++ b/src/broadcom/vulkan/v3dv_meta_copy.c
+@@ -1264,6 +1264,19 @@ is_d24s8_stencil_color_copy(const struct v3dv_image *dst, uint8_t dst_plane,
+    return false;
+ }
+ 
++/**
++ * The TFU reads V3D_TFU_READAHEAD_SIZE bytes past the end of its source. Our
++ * own allocations have padding for that, but imported memory may not.
++ */
++static bool
++image_has_tfu_readahead(const struct v3dv_image *image, uint8_t plane)
++{
++   const uint64_t size = image->non_disjoint_size ? image->non_disjoint_size :
++                                                    image->planes[plane].size;
++   return image->planes[plane].mem_offset + size + V3D_TFU_READAHEAD_SIZE <=
++          image->planes[plane].mem->bo->size;
++}
++
+ /**
+  * Returns true if the implementation supports the requested operation (even if
+  * it failed to process it, for example, due to an out-of-memory error).
+@@ -1944,7 +1957,10 @@ v3dv_CmdCopyImage2(VkCommandBuffer commandBuffer,
+ 
+    for (uint32_t i = 0; i < info->regionCount; i++) {
+       const VkImageCopy2 *region = &info->pRegions[i];
+-      if (copy_image_tfu(cmd_buffer, dst, src, region))
++      const uint8_t src_plane =
++         v3dv_plane_from_aspect(region->srcSubresource.aspectMask);
++      if (image_has_tfu_readahead(src, src_plane) &&
++          copy_image_tfu(cmd_buffer, dst, src, region))
+          continue;
+       if (copy_image_tlb(cmd_buffer, dst, src, region))
+          continue;
+@@ -2121,6 +2137,9 @@ copy_buffer_image_tfu(struct v3dv_cmd_buffer *cmd_buffer,
+    const uint8_t plane =
+       v3dv_plane_from_aspect(region->imageSubresource.aspectMask);
+ 
++   if (to_buffer && !image_has_tfu_readahead(image, plane))
++      return false;
++
+    const uint32_t mip_level = region->imageSubresource.mipLevel;
+    const struct v3d_resource_slice *slice = &image->planes[plane].slices[mip_level];
+ 
+@@ -3640,6 +3659,9 @@ blit_tfu(struct v3dv_cmd_buffer *cmd_buffer,
+    assert(dst->plane_count == 1);
+    assert(src->plane_count == 1);
+ 
++   if (!image_has_tfu_readahead(src, 0))
++      return false;
++
+    /* Format must match */
+    if (src->vk.format != dst->vk.format)
+       return false;

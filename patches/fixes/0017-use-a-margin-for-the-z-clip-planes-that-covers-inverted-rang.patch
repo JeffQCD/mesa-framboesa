@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JeffQCD <143429883+JeffQCD@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 01:07:24 -0300
+Subject: [PATCH] v3dv: use a margin for the Z clip planes that covers inverted
+ ranges
+
+The hardware clips against the Z planes after applying the viewport Z
+scale and offset, so the result can be rounded past the plane. We were
+moving the planes by the smallest step to avoid losing primitives that
+are exactly on them, but the rounding error depends on the largest depth
+of the range, not on the plane. With an inverted depth range the far
+plane is the one closest to 0, so the step was too small, and we didn't
+move it at all if it was exactly 0.
+
+Use a margin based on the largest depth of the range instead.
+
+Generated-by: LLM
+---
+ src/broadcom/vulkan/v3dvx_cmd_buffer.c | 10 +++++-----
+ 1 file changed, 5 insertions(+), 5 deletions(-)
+
+diff --git a/src/broadcom/vulkan/v3dvx_cmd_buffer.c b/src/broadcom/vulkan/v3dvx_cmd_buffer.c
+index 8edb2dd1c3c64b2e87c3ec294120f4ff1e769e64..fcb850a43d8d8b9777abcdf713df64dedfa79a4d 100644
+--- a/src/broadcom/vulkan/v3dvx_cmd_buffer.c
++++ b/src/broadcom/vulkan/v3dvx_cmd_buffer.c
+@@ -1502,12 +1502,12 @@ v3dX(cmd_buffer_emit_viewport)(struct v3dv_cmd_buffer *cmd_buffer)
+       /* The hardware clips against these planes after applying the Z scale
+        * and offset, and the result may be rounded past the plane. Primitives
+        * that are exactly on it (for example, a sky drawn at the far plane)
+-       * would then lose pieces, so move the planes by the smallest step.
++       * would then lose pieces, so move the planes by the rounding error,
++       * which depends on the largest depth and not on the plane itself.
+        */
+-      if (zmin > 0.0f)
+-         zmin = nextafterf(zmin, 0.0f);
+-      if (zmax < 1.0f)
+-         zmax = nextafterf(zmax, 1.0f);
++      const float margin = MAX2(fabsf(zmin), fabsf(zmax)) * FLT_EPSILON;
++      zmin -= margin;
++      zmax += margin;
+ #endif
+       clip.minimum_zw = zmin;
+       clip.maximum_zw = zmax;

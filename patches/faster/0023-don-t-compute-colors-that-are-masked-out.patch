@@ -1,0 +1,115 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JeffQCD <143429883+JeffQCD@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 13:31:47 -0300
+Subject: [PATCH] broadcom/compiler: don't compute colors that are masked out
+
+Render targets with a color write mask of 0 were still written by the
+shader, so the color was computed only to be discarded by the TLB. Leave
+them out of cbufs and remove the writes in NIR, so everything that was
+only used for the color goes away too.
+
+Generated-by: LLM
+---
+ src/broadcom/compiler/vir.c         | 41 +++++++++++++++++++++++++++++
+ src/broadcom/vulkan/v3dv_pipeline.c | 16 +++++++++--
+ 2 files changed, 55 insertions(+), 2 deletions(-)
+
+diff --git a/src/broadcom/compiler/vir.c b/src/broadcom/compiler/vir.c
+index e47fd8a4e64968c0e8e7db0ebadcc2b847e2e55c..1e5e0b869322cf0afb6b3c3c6853843b71c61204 100644
+--- a/src/broadcom/compiler/vir.c
++++ b/src/broadcom/compiler/vir.c
+@@ -1391,6 +1391,45 @@ v3d_nir_opt_tlb_color_clamp(nir_shader *s, struct v3d_compile *c)
+                                           nir_metadata_control_flow, c);
+ }
+ 
++static bool
++remove_unused_color_write(nir_builder *b, nir_intrinsic_instr *intr, void *data)
++{
++        if (intr->intrinsic != nir_intrinsic_store_output)
++                return false;
++
++        struct v3d_compile *c = data;
++
++        nir_io_semantics sem = nir_intrinsic_io_semantics(intr);
++        if (sem.location < FRAG_RESULT_DATA0)
++                return false;
++
++        unsigned rt = sem.location - FRAG_RESULT_DATA0 +
++                      nir_src_as_uint(intr->src[1]);
++        if (c->fs_key->cbufs & (1 << rt))
++                return false;
++
++        /* The alpha of the first render target is also used to compute the
++         * coverage.
++         */
++        if (rt == 0 && c->fs_key->sample_alpha_to_coverage &&
++            !c->fs_key->software_blend) {
++                return false;
++        }
++
++        nir_instr_remove(&intr->instr);
++        return true;
++}
++
++/* Removes the writes to render targets that aren't bound or have all their
++ * channels masked out, so we don't compute colors that nobody will see.
++ */
++static bool
++v3d_nir_remove_unused_color_writes(nir_shader *s, struct v3d_compile *c)
++{
++        return nir_shader_intrinsics_pass(s, remove_unused_color_write,
++                                          nir_metadata_control_flow, c);
++}
++
+ static void
+ v3d_nir_lower_fs_early(struct v3d_compile *c)
+ {
+@@ -1413,6 +1452,8 @@ v3d_nir_lower_fs_early(struct v3d_compile *c)
+                 NIR_PASS(_, c->s, v3d_nir_lower_blend, c);
+         }
+ 
++        NIR_PASS(_, c->s, v3d_nir_remove_unused_color_writes, c);
++
+         NIR_PASS(_, c->s, v3d_nir_lower_logic_ops, c);
+         NIR_PASS(_, c->s, v3d_nir_lower_16bit_norm, c);
+         NIR_PASS(_, c->s, v3d_nir_lower_tlb_loads, c);
+diff --git a/src/broadcom/vulkan/v3dv_pipeline.c b/src/broadcom/vulkan/v3dv_pipeline.c
+index fff803c3604a27524ac43a191069a1cf291c891f..ab70d69d6ea1c176690dd16174df28655a24c448 100644
+--- a/src/broadcom/vulkan/v3dv_pipeline.c
++++ b/src/broadcom/vulkan/v3dv_pipeline.c
+@@ -1542,13 +1542,24 @@ format_is_tlb_unorm8(const struct util_format_description *desc)
+    return true;
+ }
+ 
++/* Dynamic color write enables can only disable more channels, so when the static
++ * mask is 0 we know that nothing is written.
++ */
++static bool
++color_attachment_is_written(const struct v3dv_pipeline *pipeline,
++                            uint32_t index)
++{
++   return ((pipeline->blend.color_write_masks >> (4 * index)) & 0xf) != 0xf;
++}
++
+ static void
+ v3d_fs_key_set_color_attachment(struct v3d_fs_key *key,
+                                 const struct v3dv_pipeline_stage *p_stage,
+                                 uint32_t index,
+                                 VkFormat fb_format)
+ {
+-   key->cbufs |= 1 << index;
++   if (color_attachment_is_written(p_stage->pipeline, index))
++      key->cbufs |= 1 << index;
+ 
+    enum pipe_format fb_pipe_format = vk_format_to_pipe_format(fb_format);
+ 
+@@ -3155,7 +3166,8 @@ pipeline_populate_graphics_key(struct v3dv_pipeline *pipeline,
+       if (ri->color_attachment_formats[i] == VK_FORMAT_UNDEFINED)
+          continue;
+ 
+-      key->cbufs |= 1 << i;
++      if (color_attachment_is_written(pipeline, i))
++         key->cbufs |= 1 << i;
+ 
+       VkFormat fb_format = ri->color_attachment_formats[i];
+       enum pipe_format fb_pipe_format = vk_format_to_pipe_format(fb_format);

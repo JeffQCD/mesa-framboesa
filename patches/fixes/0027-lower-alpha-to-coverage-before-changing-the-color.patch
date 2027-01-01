@@ -1,0 +1,111 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JeffQCD <143429883+JeffQCD@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 13:28:35 -0300
+Subject: [PATCH] broadcom/compiler: lower alpha to coverage before changing
+ the color
+
+Alpha to coverage and alpha to one use the alpha written by the shader,
+but we applied them at the end, after software blending, logic ops or the
+conversion to 16-bit norm had already changed it. Lower them in NIR first
+in those cases.
+
+Generated-by: LLM
+---
+ src/broadcom/compiler/nir_to_vir.c   | 11 ++++++-----
+ src/broadcom/compiler/v3d_compiler.h | 12 ++++++++++++
+ src/broadcom/compiler/vir.c          |  7 ++++---
+ 3 files changed, 22 insertions(+), 8 deletions(-)
+
+diff --git a/src/broadcom/compiler/nir_to_vir.c b/src/broadcom/compiler/nir_to_vir.c
+index 74b2f88957431af98441f42fcf777aaec1306c8a..6203d3ffeeae94b8079870722d7c0a4f332ac71e 100644
+--- a/src/broadcom/compiler/nir_to_vir.c
++++ b/src/broadcom/compiler/nir_to_vir.c
+@@ -2181,7 +2181,8 @@ vir_emit_tlb_color_write(struct v3d_compile *c, unsigned rt,
+                         b = color[0];
+                 }
+ 
+-                if (c->fs_key->sample_alpha_to_one)
++                if (c->fs_key->sample_alpha_to_one &&
++                    !v3d_fs_needs_alpha_lowering(c->fs_key))
+                         a = vir_uniform_f(c, 1.0);
+ 
+                 if (c->fs_key->f32_color_rb & (1 << rt)) {
+@@ -2233,7 +2234,7 @@ emit_frag_end(struct v3d_compile *c)
+                         has_any_tlb_color_write = true;
+         }
+ 
+-        if (!c->fs_key->software_blend &&
++        if (!v3d_fs_needs_alpha_lowering(c->fs_key) &&
+             c->fs_key->sample_alpha_to_coverage && c->output_color_var[0]) {
+                 struct nir_variable *var = c->output_color_var[0];
+                 struct qreg *color = &c->outputs[var->data.driver_location * 4];
+@@ -4707,9 +4708,9 @@ ntq_emit_intrinsic(struct v3d_compile *c, nir_intrinsic_instr *instr)
+                 break;
+ 
+ 
+-        /* We only use this if alpha to coverage is enabled when using
+-         * software blending. In Vulkan, alpha to coverage also applies to
+-         * single-sampled rasterization, so this can be used without MSAA.
++        /* We only use this if alpha to coverage is lowered in NIR. In Vulkan,
++         * alpha to coverage also applies to single-sampled rasterization, so
++         * this can be used without MSAA.
+          */
+         case nir_intrinsic_alpha_to_coverage:
+                 ntq_store_def(c, &instr->def, 0,
+diff --git a/src/broadcom/compiler/v3d_compiler.h b/src/broadcom/compiler/v3d_compiler.h
+index ef9f8713d32a1d4d69c9307374a6da319ff489ac..496f620d2f909d379101498568fefdb77d83eaf0 100644
+--- a/src/broadcom/compiler/v3d_compiler.h
++++ b/src/broadcom/compiler/v3d_compiler.h
+@@ -456,6 +456,18 @@ struct v3d_fs_key {
+         bool has_gs;
+ };
+ 
++/* Alpha to coverage and alpha to one use the alpha written by the shader, so
++ * they have to be lowered in NIR when we also lower there anything that
++ * changes the color: blending, logic ops or the conversion to 16-bit norm.
++ */
++static inline bool
++v3d_fs_needs_alpha_lowering(const struct v3d_fs_key *key)
++{
++        return key->software_blend ||
++               key->logicop_func != PIPE_LOGICOP_COPY ||
++               key->norm_16;
++}
++
+ struct v3d_gs_key {
+         struct v3d_key base;
+ 
+diff --git a/src/broadcom/compiler/vir.c b/src/broadcom/compiler/vir.c
+index 834bcb72515720ae86d8e530775d99a40d26829a..f1ab103c278a4a09533e75bb4c2eca8726e50308 100644
+--- a/src/broadcom/compiler/vir.c
++++ b/src/broadcom/compiler/vir.c
+@@ -1412,7 +1412,7 @@ remove_unused_color_write(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+          * coverage.
+          */
+         if (rt == 0 && c->fs_key->sample_alpha_to_coverage &&
+-            !c->fs_key->software_blend) {
++            !v3d_fs_needs_alpha_lowering(c->fs_key)) {
+                 return false;
+         }
+ 
+@@ -1440,7 +1440,7 @@ v3d_nir_lower_fs_early(struct v3d_compile *c)
+                 nir_shader_gather_info(c->s, nir_shader_get_entrypoint(c->s));
+         }
+ 
+-        if (c->fs_key->software_blend) {
++        if (v3d_fs_needs_alpha_lowering(c->fs_key)) {
+                 if (c->fs_key->sample_alpha_to_coverage) {
+                         NIR_PASS(_, c->s, nir_lower_alpha_to_coverage,
+                                  true, NULL);
+@@ -1448,9 +1448,10 @@ v3d_nir_lower_fs_early(struct v3d_compile *c)
+ 
+                 if (c->fs_key->sample_alpha_to_one)
+                         NIR_PASS(_, c->s, nir_lower_alpha_to_one);
++        }
+ 
++        if (c->fs_key->software_blend)
+                 NIR_PASS(_, c->s, v3d_nir_lower_blend, c);
+-        }
+ 
+         NIR_PASS(_, c->s, v3d_nir_remove_unused_color_writes, c);
+ 

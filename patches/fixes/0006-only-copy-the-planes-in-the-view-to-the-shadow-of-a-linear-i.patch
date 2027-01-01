@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JeffQCD <143429883+JeffQCD@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 13:20:16 -0300
+Subject: [PATCH] v3dv: only copy the planes in the view to the shadow of a
+ linear image
+
+Generated-by: LLM
+---
+ src/broadcom/vulkan/v3dv_cmd_buffer.c | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/src/broadcom/vulkan/v3dv_cmd_buffer.c b/src/broadcom/vulkan/v3dv_cmd_buffer.c
+index 0810e6e27666c103dde29d955bcabd0d0dcba9e2..7715822536359740e9a1c740f107fb48b4673935 100644
+--- a/src/broadcom/vulkan/v3dv_cmd_buffer.c
++++ b/src/broadcom/vulkan/v3dv_cmd_buffer.c
+@@ -3930,6 +3930,11 @@ handle_sample_from_linear_image(struct v3dv_cmd_buffer *cmd_buffer,
+        */
+       for (int p = 0; p < image->plane_count; p++) {
+          VkImageAspectFlagBits plane_aspect = VK_IMAGE_ASPECT_PLANE_0_BIT << p;
++
++         /* The view may only include some of the planes of the image */
++         if (image->plane_count > 1 && !(view->vk.aspects & plane_aspect))
++            continue;
++
+          struct VkImageCopy2 copy_region = {
+             .sType = VK_STRUCTURE_TYPE_IMAGE_COPY_2,
+             .srcSubresource = {

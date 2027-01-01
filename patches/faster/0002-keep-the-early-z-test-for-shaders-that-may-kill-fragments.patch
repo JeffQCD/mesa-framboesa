@@ -1,0 +1,88 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JeffQCD <143429883+JeffQCD@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 07:01:42 -0300
+Subject: [PATCH] v3dv: keep the early-Z test for shaders that may kill
+ fragments
+
+Generated-by: LLM
+---
+ src/broadcom/compiler/v3d_compiler.h   |  7 +++++++
+ src/broadcom/compiler/vir.c            |  4 ++++
+ src/broadcom/vulkan/v3dvx_cmd_buffer.c | 10 +++++++++-
+ src/broadcom/vulkan/v3dvx_pipeline.c   |  6 ++++--
+ 4 files changed, 24 insertions(+), 3 deletions(-)
+
+diff --git a/src/broadcom/compiler/v3d_compiler.h b/src/broadcom/compiler/v3d_compiler.h
+index dfd8a8b4866d80e6045f94e582c9b77b7aff71f4..bc8911fe92cb63791059be1cd41ca7c463c549f5 100644
+--- a/src/broadcom/compiler/v3d_compiler.h
++++ b/src/broadcom/compiler/v3d_compiler.h
+@@ -1070,6 +1070,13 @@ struct v3d_fs_prog_data {
+         bool writes_z;
+         bool writes_z_from_fep;
+         bool disable_ez;
++
++        /* Set along with disable_ez when the only reason for it is that the
++         * shader may kill fragments or samples. In that case it is still
++         * valid to do the EZ test as long as the EZ buffer is not updated.
++         */
++        bool ez_test_only;
++
+         bool uses_center_w;
+         bool uses_implicit_point_line_varyings;
+         bool lock_scoreboard_on_first_thrsw;
+diff --git a/src/broadcom/compiler/vir.c b/src/broadcom/compiler/vir.c
+index eb77f423363d31cd2a521fe7ceafb95a6f5134f7..7ce284a3530468a9a319cf568efcb76304c52c6f 100644
+--- a/src/broadcom/compiler/vir.c
++++ b/src/broadcom/compiler/vir.c
+@@ -1012,6 +1012,10 @@ v3d_fs_set_prog_data(struct v3d_compile *c,
+         prog_data->writes_z = c->writes_z;
+         prog_data->writes_z_from_fep = c->writes_z_from_fep;
+         prog_data->disable_ez = !c->s->info.fs.early_fragment_tests;
++        prog_data->ez_test_only = prog_data->disable_ez &&
++                                  c->output_position_index == -1 &&
++                                  !c->s->info.writes_memory &&
++                                  !c->reads_tlb_zs;
+         prog_data->uses_center_w = c->uses_center_w;
+         prog_data->uses_implicit_point_line_varyings =
+                 c->uses_implicit_point_line_varyings;
+diff --git a/src/broadcom/vulkan/v3dvx_cmd_buffer.c b/src/broadcom/vulkan/v3dvx_cmd_buffer.c
+index 3303a7605ca6ceedb41c7cad8e3ea8a629a03c7a..d4d684195abf4a26523ae89357458460a198a189 100644
+--- a/src/broadcom/vulkan/v3dvx_cmd_buffer.c
++++ b/src/broadcom/vulkan/v3dvx_cmd_buffer.c
+@@ -2193,9 +2193,17 @@ v3dX(cmd_buffer_emit_configuration_bits)(struct v3dv_cmd_buffer *cmd_buffer)
+ 
+       UNUSED bool enable_ez = cmd_buffer_update_ez_state(cmd_buffer, pipeline);
+ #if V3D_VERSION == 42
++      /* If the FS may kill fragments, don't let the draw update the EZ buffer
++       * with the depth of fragments that may never reach the depth buffer.
++       */
++      const struct v3dv_shader_variant *fs_variant =
++         pipeline->shared_data->variants[BROADCOM_SHADER_FRAGMENT];
++      const bool fs_allows_ez_updates =
++         !fs_variant || !fs_variant->prog_data.fs->disable_ez;
++
+       config.early_z_enable = enable_ez;
+       config.early_z_updates_enable = config.early_z_enable &&
+-         cmd_buffer->state.z_updates_enable;
++         cmd_buffer->state.z_updates_enable && fs_allows_ez_updates;
+ #endif
+ 
+       if (!dyn->rs.rasterizer_discard_enable) {
+diff --git a/src/broadcom/vulkan/v3dvx_pipeline.c b/src/broadcom/vulkan/v3dvx_pipeline.c
+index 408bf7f8a60ba383afddd77763e276d038945b60..76a25b33fb81321fab674ed8831cc0cf5fd84874 100644
+--- a/src/broadcom/vulkan/v3dvx_pipeline.c
++++ b/src/broadcom/vulkan/v3dvx_pipeline.c
+@@ -454,9 +454,11 @@ pack_shader_state_record(struct v3dv_pipeline *pipeline)
+ 
+       /* Set if the EZ test must be disabled (due to shader side
+        * effects and the early_z flag not being present in the
+-       * shader).
++       * shader). If the shader only kills fragments we can keep the
++       * test, since we disable EZ updates in CFG_BITS.
+        */
+-      shader.turn_off_early_z_test = prog_data_fs->disable_ez;
++      shader.turn_off_early_z_test =
++         prog_data_fs->disable_ez && !prog_data_fs->ez_test_only;
+ 
+       shader.fragment_shader_uses_real_pixel_centre_w_in_addition_to_centroid_w2 =
+          prog_data_fs->uses_center_w;

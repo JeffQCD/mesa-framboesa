@@ -1,0 +1,574 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JeffQCD <143429883+JeffQCD@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 15:15:20 -0300
+Subject: [PATCH] v3dv: implement VK_KHR_dynamic_rendering_local_read
+
+Generated-by: LLM
+---
+ docs/features.txt                      |   2 +-
+ docs/relnotes/new_features.txt         |   1 +
+ src/broadcom/compiler/v3d_compiler.h   |   3 +
+ src/broadcom/compiler/vir.c            |   1 +
+ src/broadcom/vulkan/v3dv_cmd_buffer.c  |  23 +-
+ src/broadcom/vulkan/v3dv_device.c      |   4 +
+ src/broadcom/vulkan/v3dv_pass.c        |  15 ++
+ src/broadcom/vulkan/v3dv_pipeline.c    | 277 +++++++++++++++++++++++--
+ src/broadcom/vulkan/v3dv_pipeline.h    |   8 +
+ src/broadcom/vulkan/v3dvx_cmd_buffer.c |  11 -
+ 10 files changed, 311 insertions(+), 34 deletions(-)
+
+diff --git a/docs/features.txt b/docs/features.txt
+index aea0d07816b759350817182b6b1fc85fcfce0cf2..7cea736a328f3013d9e2ef04d7af44b4c7a695f7 100644
+--- a/docs/features.txt
++++ b/docs/features.txt
+@@ -523,7 +523,7 @@ Vulkan 1.3 -- all DONE: anv, hk, kk, lvp, nvk, panvk, radv, tu, vn, v3dv
+ 
+ Vulkan 1.4 -- all DONE: anv, hk, lvp, nvk, panvk/v10+, radv/gfx8+, tu/a7xx+, vn
+ 
+-  VK_KHR_dynamic_rendering_local_read                   DONE (anv, kk, lvp, nvk, panvk, radv, tu, vn)
++  VK_KHR_dynamic_rendering_local_read                   DONE (anv, kk, lvp, nvk, panvk, radv, tu, v3dv, vn)
+   VK_KHR_global_priority                                DONE (anv, kk, lvp, nvk, panvk, pvr, radv, tu, vn)
+   VK_KHR_index_type_uint8                               DONE (anv, kk, lvp, nvk, panvk, pvr, radv/gfx8+, tu, v3dv, vn)
+   VK_KHR_line_rasterization                             DONE (anv, kk, lvp, nvk, panvk, pvr, radv, tu, v3dv, vn)
+diff --git a/docs/relnotes/new_features.txt b/docs/relnotes/new_features.txt
+index 9b2595c53d542a3e90de2defd4ba8d575759c6fd..1530e5494c472405d766468e20f14b8590539515 100644
+--- a/docs/relnotes/new_features.txt
++++ b/docs/relnotes/new_features.txt
+@@ -75,3 +75,4 @@ SPV_INTEL_fp_fast_math_mode on rusticl
+ Completed OpenCL 2.0 coarse grain buffer SVM support for freedreno
+ VK_KHR_push_descriptor on v3dv
+ VK_EXT_device_fault on v3dv
++VK_KHR_dynamic_rendering_local_read on v3dv
+diff --git a/src/broadcom/compiler/v3d_compiler.h b/src/broadcom/compiler/v3d_compiler.h
+index f6785cba23477a5c12dcb5a7cdc2114fd9d6c943..c82358f4e9b86ad68d598614fcc290a1206dd61c 100644
+--- a/src/broadcom/compiler/v3d_compiler.h
++++ b/src/broadcom/compiler/v3d_compiler.h
+@@ -1112,6 +1112,9 @@ struct v3d_fs_prog_data {
+          */
+         bool ez_test_only;
+ 
++        /* Whether the shader reads depth or stencil from the tile buffer. */
++        bool reads_tlb_zs;
++
+         bool uses_center_w;
+         bool uses_implicit_point_line_varyings;
+         bool lock_scoreboard_on_first_thrsw;
+diff --git a/src/broadcom/compiler/vir.c b/src/broadcom/compiler/vir.c
+index c5c0fdb378af72a8dd39c0dc0ac4495993ba1f28..63fe1433fad63391ff7aa8863af1c9e46a06801c 100644
+--- a/src/broadcom/compiler/vir.c
++++ b/src/broadcom/compiler/vir.c
+@@ -1018,6 +1018,7 @@ v3d_fs_set_prog_data(struct v3d_compile *c,
+                                   c->output_position_index == -1 &&
+                                   !c->s->info.writes_memory &&
+                                   !c->reads_tlb_zs;
++        prog_data->reads_tlb_zs = c->reads_tlb_zs;
+         prog_data->uses_center_w = c->uses_center_w;
+         prog_data->uses_implicit_point_line_varyings =
+                 c->uses_implicit_point_line_varyings;
+diff --git a/src/broadcom/vulkan/v3dv_cmd_buffer.c b/src/broadcom/vulkan/v3dv_cmd_buffer.c
+index e2bebc7b065a2e172c4133a1a9912af36fdce425..19db25c13316c9c88bc9d2edac68ddb0a5d0fa75 100644
+--- a/src/broadcom/vulkan/v3dv_cmd_buffer.c
++++ b/src/broadcom/vulkan/v3dv_cmd_buffer.c
+@@ -1648,6 +1648,14 @@ v3dv_cmd_buffer_check_needs_store(const struct v3dv_cmd_buffer_state *state,
+    if (!state->job->is_subpass_finish)
+       return true;
+ 
++   /* The jobs that resume this one also use its RCL, and a barrier inside of
++    * the render pass can finish them before the end of the subpass.
++    */
++   if (state->job->suspending &&
++       state->job->device->vk.enabled_features.dynamicRenderingLocalRead) {
++      return true;
++   }
++
+    /* The attachment store operation must be STORE */
+    return store_op == VK_ATTACHMENT_STORE_OP_STORE;
+ }
+@@ -2966,6 +2974,11 @@ job_update_zs_usage(struct v3dv_job *job,
+    if (job->writes_zs)
+       return;
+ 
++   const struct v3dv_shader_variant *fs_variant =
++      pipeline->shared_data->variants[BROADCOM_SHADER_FRAGMENT];
++   if (fs_variant && fs_variant->prog_data.fs->reads_tlb_zs)
++      job->uses_zs = true;
++
+    const bool has_depth =
+       pipeline->rendering_info.depth_attachment_format != VK_FORMAT_UNDEFINED;
+    if (dyn->ds.depth.test_enable && has_depth) {
+@@ -3508,7 +3521,8 @@ is_tlb_input_barrier_scope(const struct v3dv_subpass *subpass,
+ }
+ 
+ /* In Vulkan, vkCmdPipelineBarrier inside a render pass is only allowed
+- * for subpass self-dependencies.
++ * for subpass self-dependencies. With dynamic rendering it requires
++ * VK_KHR_dynamic_rendering_local_read.
+  */
+ static bool
+ is_tlb_input_barrier(struct v3dv_cmd_buffer *cmd_buffer,
+@@ -3518,8 +3532,11 @@ is_tlb_input_barrier(struct v3dv_cmd_buffer *cmd_buffer,
+    if (!state->pass || !state->job)
+       return false;
+ 
+-   /* Buffer memory barriers are not allowed inside a render pass instance. */
+-   assert(info->bufferMemoryBarrierCount == 0);
++   /* Buffer memory barriers are only allowed inside a render pass instance
++    * with dynamic rendering, for storage buffers written by fragment shaders.
++    */
++   if (info->bufferMemoryBarrierCount > 0)
++      return false;
+ 
+    const struct v3dv_subpass *subpass =
+       &state->pass->subpasses[state->subpass_idx];
+diff --git a/src/broadcom/vulkan/v3dv_device.c b/src/broadcom/vulkan/v3dv_device.c
+index b2db686b89de5c6ad1a4f820e260830eca739c21..aa7a6c276904c491fb5c9a0eebe9aaeec5ef0b7d 100644
+--- a/src/broadcom/vulkan/v3dv_device.c
++++ b/src/broadcom/vulkan/v3dv_device.c
+@@ -181,6 +181,7 @@ get_device_extensions(const struct v3dv_physical_device *device,
+       .KHR_descriptor_update_template       = true,
+       .KHR_depth_stencil_resolve            = true,
+       .KHR_dynamic_rendering                = true,
++      .KHR_dynamic_rendering_local_read     = true,
+       .KHR_external_fence                   = true,
+       .KHR_external_fence_fd                = true,
+       .KHR_external_memory                  = true,
+@@ -597,6 +598,9 @@ get_features(const struct v3dv_physical_device *physical_device,
+       /* VK_KHR_dynamic_rendering */
+       .dynamicRendering = true,
+ 
++      /* VK_KHR_dynamic_rendering_local_read */
++      .dynamicRenderingLocalRead = true,
++
+       /* VK_KHR_maintenance5 */
+       .maintenance5 = true,
+ 
+diff --git a/src/broadcom/vulkan/v3dv_pass.c b/src/broadcom/vulkan/v3dv_pass.c
+index ecdaaab8f2e495bf9193ce426854bf78a770b959..e91c243aa62a3bdc49de4cce8473126ff8d07a90 100644
+--- a/src/broadcom/vulkan/v3dv_pass.c
++++ b/src/broadcom/vulkan/v3dv_pass.c
+@@ -753,6 +753,17 @@ setup_dynamic_attachment(struct v3dv_device *device,
+       set_try_tlb_resolve(device, att);
+ }
+ 
++/* With dynamic rendering, input attachments can only read from the attachments
++ * of the same render pass instance and we always use the TLB for that.
++ */
++static void
++setup_dynamic_tlb_input_attachments(struct v3dv_subpass *subpass)
++{
++   subpass->has_tlb_color_input_self_dependency = true;
++   subpass->has_tlb_depth_stencil_input_self_dependency = true;
++   subpass->is_tlb_color_memory_barrier_safe = true;
++}
++
+ void
+ v3dv_setup_dynamic_render_pass(struct v3dv_cmd_buffer *cmd_buffer,
+                                const VkRenderingInfoKHR *info)
+@@ -787,6 +798,8 @@ v3dv_setup_dynamic_render_pass(struct v3dv_cmd_buffer *cmd_buffer,
+    pass->subpass_count = 1;
+    pass->subpasses = subpass;
+ 
++   setup_dynamic_tlb_input_attachments(subpass);
++
+    int a = 0;
+    for (int i = 0; i < info->colorAttachmentCount; i++) {
+       struct v3dv_render_pass_attachment *att = &pass->attachments[a];
+@@ -907,6 +920,8 @@ v3dv_setup_dynamic_render_pass_inheritance(struct v3dv_cmd_buffer *cmd_buffer,
+    pass->subpass_count = 1;
+    pass->subpasses = subpass;
+ 
++   setup_dynamic_tlb_input_attachments(subpass);
++
+    int a = 0;
+    for (int i = 0; i < info->colorAttachmentCount; i++) {
+       struct v3dv_render_pass_attachment *att = &pass->attachments[a];
+diff --git a/src/broadcom/vulkan/v3dv_pipeline.c b/src/broadcom/vulkan/v3dv_pipeline.c
+index ab70d69d6ea1c176690dd16174df28655a24c448..409d879ec26c530e0ca7fd030b957b4bd1515f17 100644
+--- a/src/broadcom/vulkan/v3dv_pipeline.c
++++ b/src/broadcom/vulkan/v3dv_pipeline.c
+@@ -297,6 +297,67 @@ lower_intrinsics(nir_shader *s)
+                                        nir_metadata_control_flow, NULL);
+ }
+ 
++struct lower_tlb_input_state {
++   /* NULL with dynamic rendering */
++   const struct v3dv_subpass *subpass;
++   const struct vk_input_attachment_location_state *ial;
++   const struct vk_render_pass_state *rendering_info;
++};
++
++static uint32_t
++get_subpass_tlb_input_location(const struct v3dv_subpass *subpass,
++                               uint32_t index)
++{
++   if (index >= subpass->input_count || index >= MAX_INPUT_ATTACHMENTS)
++      return UINT8_MAX;
++
++   /* We map both depth and stencil input attachment reads to
++    * FRAG_RESULT_DEPTH.
++    */
++   return subpass->tlb_input_attachment_location[index];
++}
++
++static uint32_t
++get_dynamic_tlb_input_location(const struct lower_tlb_input_state *state,
++                               const nir_tex_instr *tex,
++                               uint32_t index)
++{
++   const struct vk_input_attachment_location_state *ial = state->ial;
++   const struct vk_render_pass_state *ri = state->rendering_info;
++
++   /* Depth/stencil input attachments don't need an index in the shader if the
++    * application doesn't provide one either.
++    */
++   const bool is_float =
++      nir_alu_type_get_base_type(tex->dest_type) == nir_type_float;
++   if (!tex->input_attachment_index)
++      index = MESA_VK_ATTACHMENT_NO_INDEX;
++
++   if (ial && is_float && ial->depth_att == index &&
++       ri->depth_attachment_format != VK_FORMAT_UNDEFINED) {
++      return FRAG_RESULT_DEPTH;
++   }
++
++   if (ial && !is_float && ial->stencil_att == index &&
++       ri->stencil_attachment_format != VK_FORMAT_UNDEFINED) {
++      return FRAG_RESULT_DEPTH;
++   }
++
++   if (!tex->input_attachment_index) {
++      /* No mapping means that there is no index for depth/stencil */
++      return ial ? UINT8_MAX : FRAG_RESULT_DEPTH;
++   }
++
++   for (uint32_t i = 0; i < ri->color_attachment_count; i++) {
++      if (ri->color_attachment_formats[i] != VK_FORMAT_UNDEFINED &&
++          (ial ? ial->color_map[i] : i) == index) {
++         return FRAG_RESULT_DATA0 + i;
++      }
++   }
++
++   return UINT8_MAX;
++}
++
+ static bool
+ lower_tlb_input_attachment_instr(nir_builder *b, nir_tex_instr *tex, void *data)
+ {
+@@ -311,26 +372,37 @@ lower_tlb_input_attachment_instr(nir_builder *b, nir_tex_instr *tex, void *data)
+     * this scenario, texture_index is not set at all and the driver
+     * needs to figure out the index of the attachments implicitly.
+     */
+-   /* FIXME: Handle constant texture offsets before lower_tex_src. */
+-   if (!tex->input_attachment_index ||
+-       nir_tex_instr_src_index(tex, nir_tex_src_texture_offset) >= 0) {
++   if (!tex->input_attachment_index && !tex->input_attachment_depth &&
++       !tex->input_attachment_stencil) {
+       return false;
+    }
+ 
+-   const struct v3dv_subpass *subpass = data;
+-   if (tex->texture_index >= subpass->input_count ||
+-       tex->texture_index >= MAX_INPUT_ATTACHMENTS) {
+-      return false;
++   const struct lower_tlb_input_state *state = data;
++   uint32_t index = tex->texture_index;
++
++   /* We don't support shaderInputAttachmentArrayDynamicIndexing, so the
++    * offset into an array of input attachments is always constant.
++    */
++   const int offset_src =
++      nir_tex_instr_src_index(tex, nir_tex_src_texture_offset);
++   if (offset_src >= 0) {
++      if (!nir_src_is_const(tex->src[offset_src].src))
++         return false;
++      index += nir_src_as_uint(tex->src[offset_src].src);
+    }
+ 
+-   uint32_t location =
+-      subpass->tlb_input_attachment_location[tex->texture_index];
++   uint32_t location;
++   if (!state->subpass)
++      location = get_dynamic_tlb_input_location(state, tex, index);
++   else if (tex->input_attachment_index)
++      location = get_subpass_tlb_input_location(state->subpass, index);
++   else
++      location = UINT8_MAX;
++
+    if (location == UINT8_MAX)
+       return false;
+ 
+-   /* We map both depth and stencil input attachment reads to FRAG_RESULT_DEPTH.
+-    * Use the result type to tell whether we want DEPTH or STENCIL.
+-    */
++   /* Use the result type to tell whether we want DEPTH or STENCIL. */
+    if (location == FRAG_RESULT_DEPTH &&
+        nir_alu_type_get_base_type(tex->dest_type) != nir_type_float) {
+       location = FRAG_RESULT_STENCIL;
+@@ -350,15 +422,151 @@ lower_tlb_input_attachment_instr(nir_builder *b, nir_tex_instr *tex, void *data)
+                                            .num_slots = 1,
+                                          });
+ 
++   /* The tile buffer keeps whatever the shader wrote to the channels that the
++    * format doesn't have.
++    */
++   if (location >= FRAG_RESULT_DATA0) {
++      const struct util_format_description *desc =
++         vk_format_description(state->rendering_info->color_attachment_formats[
++                                  location - FRAG_RESULT_DATA0]);
++      const bool is_float =
++         nir_alu_type_get_base_type(tex->dest_type) == nir_type_float;
++      nir_def *comps[NIR_MAX_VEC_COMPONENTS];
++      for (uint32_t i = 0; i < result->num_components; i++) {
++         if (i < 4 && desc->swizzle[i] == PIPE_SWIZZLE_0)
++            comps[i] = nir_imm_zero(b, 1, result->bit_size);
++         else if (i < 4 && desc->swizzle[i] == PIPE_SWIZZLE_1)
++            comps[i] = is_float ? nir_imm_floatN_t(b, 1.0, result->bit_size) :
++                                  nir_imm_intN_t(b, 1, result->bit_size);
++         else
++            comps[i] = nir_channel(b, result, i);
++      }
++      result = nir_vec(b, comps, result->num_components);
++   }
++
+    nir_def_replace(&tex->def, result);
+    return true;
+ }
+ 
++/* Two pipelines with the same shaders can only share the code that reads color
++ * attachments from the tile buffer if their formats have the same channels.
++ */
++static uint8_t
++get_tlb_input_channels(VkFormat format)
++{
++   const struct util_format_description *desc = vk_format_description(format);
++   uint8_t channels = 0;
++   for (uint32_t i = 0; i < 4; i++) {
++      if (desc->swizzle[i] <= PIPE_SWIZZLE_W)
++         channels |= 1 << i;
++      else if (desc->swizzle[i] == PIPE_SWIZZLE_1)
++         channels |= 1 << (i + 4);
++   }
++   return channels;
++}
++
+ static bool
+-lower_tlb_input_attachments(nir_shader *nir, struct v3dv_subpass *subpass)
++lower_tlb_input_attachments(nir_shader *nir,
++                            struct lower_tlb_input_state *state)
+ {
+    return nir_shader_tex_pass(nir, lower_tlb_input_attachment_instr,
+-                              nir_metadata_control_flow, subpass);
++                              nir_metadata_control_flow, state);
++}
++
++static uint8_t
++get_color_output_location(const struct vk_color_attachment_location_state *cal,
++                          uint32_t attachment)
++{
++   return cal ? cal->color_map[attachment] : attachment;
++}
++
++/* Returns the color attachment that is written by a fragment shader output, or
++ * -1 if there is none.
++ */
++static int
++get_color_output_attachment(const struct vk_color_attachment_location_state *cal,
++                            const struct vk_render_pass_state *rendering_info,
++                            uint32_t location)
++{
++   for (uint32_t i = 0; i < rendering_info->color_attachment_count; i++) {
++      if (get_color_output_location(cal, i) == location)
++         return i;
++   }
++   return -1;
++}
++
++/* The backend takes the alpha for alpha to coverage from the first render
++ * target, but it has to come from output location 0.
++ */
++static bool
++needs_early_alpha_to_coverage(const struct vk_graphics_pipeline_state *state,
++                              const struct vk_render_pass_state *rendering_info)
++{
++   return state->ms && state->ms->alpha_to_coverage_enable &&
++          rendering_info->color_attachment_count > 0 &&
++          get_color_output_attachment(state->cal, rendering_info, 0) != 0;
++}
++
++struct lower_color_output_state {
++   const struct vk_color_attachment_location_state *cal;
++   const struct vk_render_pass_state *rendering_info;
++};
++
++static bool
++lower_color_output_instr(nir_builder *b, nir_intrinsic_instr *intr, void *data)
++{
++   if (intr->intrinsic != nir_intrinsic_store_output)
++      return false;
++
++   const struct lower_color_output_state *state = data;
++
++   nir_io_semantics sem = nir_intrinsic_io_semantics(intr);
++   if (sem.location < FRAG_RESULT_DATA0)
++      return false;
++
++   const uint32_t location = sem.location - FRAG_RESULT_DATA0;
++   const int attachment =
++      get_color_output_attachment(state->cal, state->rendering_info, location);
++   if (attachment == location)
++      return false;
++
++   if (attachment == -1) {
++      nir_instr_remove(&intr->instr);
++   } else {
++      sem.location = FRAG_RESULT_DATA0 + attachment;
++      nir_intrinsic_set_io_semantics(intr, sem);
++   }
++
++   return true;
++}
++
++/* Applies VkRenderingAttachmentLocationInfo, so that each fragment shader
++ * output has the location of the color attachment that it writes.
++ */
++static bool
++lower_color_outputs(nir_shader *nir, struct lower_color_output_state *state)
++{
++   bool progress =
++      nir_shader_intrinsics_pass(nir, lower_color_output_instr,
++                                 nir_metadata_control_flow, state);
++   if (!progress)
++      return false;
++
++   nir_foreach_shader_out_variable_safe(var, nir) {
++      if (var->data.location < FRAG_RESULT_DATA0)
++         continue;
++
++      const int attachment =
++         get_color_output_attachment(state->cal, state->rendering_info,
++                                     var->data.location - FRAG_RESULT_DATA0);
++      if (attachment == -1)
++         exec_node_remove(&var->node);
++      else
++         var->data.location = FRAG_RESULT_DATA0 + attachment;
++   }
++
++   nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
++   return true;
+ }
+ 
+ static void
+@@ -1685,7 +1893,9 @@ pipeline_populate_v3d_fs_key(struct v3d_fs_key *key,
+       key->msaa = ms_info->rasterization_samples > VK_SAMPLE_COUNT_1_BIT;
+ 
+       /* Unlike GL, Vulkan allows alphaToCoverage without MSAA */
+-      key->sample_alpha_to_coverage = ms_info->alpha_to_coverage_enable;
++      key->sample_alpha_to_coverage =
++         ms_info->alpha_to_coverage_enable &&
++         !needs_early_alpha_to_coverage(state, rendering_info);
+ 
+       key->sample_alpha_to_one = ms_info->alpha_to_one_enable;
+    }
+@@ -3159,6 +3369,17 @@ pipeline_populate_graphics_key(struct v3dv_pipeline *pipeline,
+    } else {
+       memset(key->tlb_input_attachment_location, UINT8_MAX,
+              sizeof(key->tlb_input_attachment_location));
++
++      for (uint32_t i = 0; i < V3D_MAX_DRAW_BUFFERS; i++) {
++         key->local_read.color_input[i] =
++            state->ial ? state->ial->color_map[i] : i;
++         key->local_read.color_output[i] =
++            get_color_output_location(state->cal, i);
++      }
++      key->local_read.depth_input =
++         state->ial ? state->ial->depth_att : MESA_VK_ATTACHMENT_NO_INDEX;
++      key->local_read.stencil_input =
++         state->ial ? state->ial->stencil_att : MESA_VK_ATTACHMENT_NO_INDEX;
+    }
+ 
+    struct vk_render_pass_state *ri = &pipeline->rendering_info;
+@@ -3170,6 +3391,9 @@ pipeline_populate_graphics_key(struct v3dv_pipeline *pipeline,
+          key->cbufs |= 1 << i;
+ 
+       VkFormat fb_format = ri->color_attachment_formats[i];
++      if (pass || device->vk.enabled_features.dynamicRenderingLocalRead)
++         key->tlb_input_channels[i] = get_tlb_input_channels(fb_format);
++
+       enum pipe_format fb_pipe_format = vk_format_to_pipe_format(fb_format);
+ 
+       /* If logic operations are enabled then we might emit color reads and we
+@@ -3770,14 +3994,29 @@ pipeline_compile_graphics(struct v3dv_pipeline *pipeline,
+    }
+ 
+    V3DV_FROM_HANDLE(v3dv_render_pass, pass, pCreateInfo->renderPass);
+-   if (pass) {
+-      struct v3dv_subpass *subpass = &pass->subpasses[pCreateInfo->subpass];
+-      NIR_PASS(_, p_stage_fs->nir, lower_tlb_input_attachments, subpass);
+-   }
++   struct lower_tlb_input_state tlb_input_state = {
++      .subpass = pass ? &pass->subpasses[pCreateInfo->subpass] : NULL,
++      .ial = state->ial,
++      .rendering_info = &pipeline->rendering_info,
++   };
++   NIR_PASS(_, p_stage_fs->nir, lower_tlb_input_attachments, &tlb_input_state);
+    if (!pipeline_lower_nir(pipeline, p_stage_fs, pipeline->layout))
+       return VK_ERROR_UNKNOWN;
+    lower_fs_io(p_stage_fs->nir);
+ 
++   if (!pass && state->cal &&
++       !vk_color_attachment_location_state_is_identity(state->cal)) {
++      if (needs_early_alpha_to_coverage(state, &pipeline->rendering_info)) {
++         NIR_PASS(_, p_stage_fs->nir, nir_lower_alpha_to_coverage, true, NULL);
++      }
++
++      struct lower_color_output_state color_output_state = {
++         .cal = state->cal,
++         .rendering_info = &pipeline->rendering_info,
++      };
++      NIR_PASS(_, p_stage_fs->nir, lower_color_outputs, &color_output_state);
++   }
++
+    if (p_stage_gs) {
+       if (!pipeline_lower_nir(pipeline, p_stage_gs, pipeline->layout))
+          return VK_ERROR_UNKNOWN;
+diff --git a/src/broadcom/vulkan/v3dv_pipeline.h b/src/broadcom/vulkan/v3dv_pipeline.h
+index 3bbb78a0471b67adeada45c1670fbda668074811..d649399aa89a86704c9ce1994be3ac2ffb8f976f 100644
+--- a/src/broadcom/vulkan/v3dv_pipeline.h
++++ b/src/broadcom/vulkan/v3dv_pipeline.h
+@@ -52,6 +52,14 @@ struct v3dv_pipeline_key {
+    bool software_blend;
+    uint8_t cbufs;
+    uint8_t tlb_input_attachment_location[MAX_INPUT_ATTACHMENTS];
++   struct {
++      uint8_t color_input[V3D_MAX_DRAW_BUFFERS];
++      uint8_t color_output[V3D_MAX_DRAW_BUFFERS];
++      uint8_t depth_input;
++      uint8_t stencil_input;
++   } local_read;
++   /* Channels that the format of each color input attachment has */
++   uint8_t tlb_input_channels[V3D_MAX_DRAW_BUFFERS];
+    struct {
+       enum pipe_format format;
+       uint8_t swizzle[4];
+diff --git a/src/broadcom/vulkan/v3dvx_cmd_buffer.c b/src/broadcom/vulkan/v3dvx_cmd_buffer.c
+index b9aafcbe71e48c8698641ca4f6a92742aa3341ee..5a60c715ef162e0bd6514bb4238bce872aaf14b5 100644
+--- a/src/broadcom/vulkan/v3dvx_cmd_buffer.c
++++ b/src/broadcom/vulkan/v3dvx_cmd_buffer.c
+@@ -284,17 +284,6 @@ check_unused_zs(const struct v3dv_cmd_buffer_state *state,
+    if (job->uses_zs)
+       return;
+ 
+-   /* Input attachments may read depth/stencil from the tile buffer. The job
+-    * may include more than one subpass if we merged them.
+-    */
+-   for (uint32_t i = job->first_subpass; i <= state->subpass_idx; i++) {
+-      const struct v3dv_subpass *s = &pass->subpasses[i];
+-      for (uint32_t j = 0; j < MIN2(s->input_count, MAX_INPUT_ATTACHMENTS); j++) {
+-         if (s->tlb_input_attachment_location[j] == FRAG_RESULT_DEPTH)
+-            return;
+-      }
+-   }
+-
+    *skip_load = true;
+ }
+ 

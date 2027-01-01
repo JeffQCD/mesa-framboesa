@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JeffQCD <143429883+JeffQCD@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 13:20:16 -0300
+Subject: [PATCH] v3dv: detect edge padding with dynamic rendering
+
+Generated-by: LLM
+---
+ src/broadcom/vulkan/v3dv_device.c | 15 ++++++++++++---
+ 1 file changed, 12 insertions(+), 3 deletions(-)
+
+diff --git a/src/broadcom/vulkan/v3dv_device.c b/src/broadcom/vulkan/v3dv_device.c
+index 3d28ba3af4d90e25775e8a8f4eacb49e4b047f0a..798d64e674cbb03d5f407fda87ced76f63497d44 100644
+--- a/src/broadcom/vulkan/v3dv_device.c
++++ b/src/broadcom/vulkan/v3dv_device.c
+@@ -3359,10 +3359,19 @@ v3dv_setup_dynamic_framebuffer(struct v3dv_cmd_buffer *cmd_buffer,
+ 
+    /* Dynamic rendering doesn't provide the size of the underlying framebuffer
+     * so we estimate its size from the render area. This means it is possible
+-    * the underlying attachments are larger and thus we cannot assume we have
+-    * edge padding.
++    * the underlying attachments are larger, in which case edge tiles include
++    * valid pixels outside the render area and we cannot assume we have edge
++    * padding.
+     */
+-   fb->has_edge_padding = false;
++   fb->has_edge_padding = a > 0;
++   for (uint32_t i = 0; i < a; i++) {
++      const struct v3dv_image_view *view = fb->attachments[i];
++      if (view->vk.extent.width != fb->width ||
++          view->vk.extent.height != fb->height) {
++         fb->has_edge_padding = false;
++         break;
++      }
++   }
+ }
+ 
+ void

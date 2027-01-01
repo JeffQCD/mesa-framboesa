@@ -1,0 +1,105 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JeffQCD <143429883+JeffQCD@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 15:15:20 -0300
+Subject: [PATCH] broadcom/compiler: only read the TLB components that are used
+
+Generated-by: LLM
+---
+ .../compiler/v3d_nir_lower_load_output.c      | 56 ++++++++++++++++++-
+ 1 file changed, 54 insertions(+), 2 deletions(-)
+
+diff --git a/src/broadcom/compiler/v3d_nir_lower_load_output.c b/src/broadcom/compiler/v3d_nir_lower_load_output.c
+index 883dfe71377e6244389e42e1d9e407a3cdd9a204..9bada9205fdc0242b50be46dd4b188f5959c8c2e 100644
+--- a/src/broadcom/compiler/v3d_nir_lower_load_output.c
++++ b/src/broadcom/compiler/v3d_nir_lower_load_output.c
+@@ -22,6 +22,42 @@ v3d_nir_get_tlb_depth_stencil(nir_builder *b, nir_io_semantics sem, unsigned sam
+                                                .io_semantics = sem);
+ }
+ 
++struct lower_tlb_load_state {
++        struct v3d_compile *c;
++
++        /* Number of components to read from each render target */
++        uint8_t num_components[V3D_MAX_DRAW_BUFFERS];
++};
++
++/* All the reads from the same render target need to have the same size, so the
++ * backend only has to emit one.
++ */
++static bool
++gather_tlb_load_size(nir_builder *b, nir_intrinsic_instr *intr, void *data)
++{
++        const bool is_tile_image =
++                intr->intrinsic == nir_intrinsic_load_tile_image;
++        if (!is_tile_image && intr->intrinsic != nir_intrinsic_load_output)
++                return false;
++
++        nir_io_semantics sem = nir_intrinsic_io_semantics(intr);
++        if (sem.location < FRAG_RESULT_DATA0)
++                return false;
++
++        unsigned rt = sem.location - FRAG_RESULT_DATA0;
++        if (is_tile_image)
++                rt += nir_src_as_uint(intr->src[0]);
++
++        struct lower_tlb_load_state *state = data;
++        const unsigned num_components =
++                nir_intrinsic_component(intr) +
++                util_last_bit(nir_def_components_read(&intr->def));
++        state->num_components[rt] = MAX2(state->num_components[rt],
++                                         num_components);
++
++        return false;
++}
++
+ /* The backend emits a single read for each render target and sample and reuses
+  * its result, so it can't be inside control flow where it may be skipped.
+  */
+@@ -48,7 +84,8 @@ lower_tlb_load(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+ 
+         b->cursor = nir_before_instr(&intr->instr);
+ 
+-        struct v3d_compile *c = data;
++        struct lower_tlb_load_state *state = data;
++        struct v3d_compile *c = state->c;
+ 
+         nir_io_semantics sem = nir_intrinsic_io_semantics(intr);
+ 
+@@ -64,6 +101,14 @@ lower_tlb_load(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+ 
+         unsigned component = nir_intrinsic_component(intr);
+         unsigned num_components = intr->def.num_components;
++        if (is_color && state->num_components[rt] <= component) {
++                nir_def_replace(&intr->def,
++                                nir_undef(b, num_components,
++                                          intr->def.bit_size));
++                return true;
++        }
++        if (is_color)
++                num_components = state->num_components[rt] - component;
+ 
+         unsigned num_samples = c->fs_key->msaa ? V3D_MAX_SAMPLES : 1;
+         assert(num_samples > 0);
+@@ -114,6 +159,9 @@ lower_tlb_load(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+                 out = nir_vec(b, &components[component], num_components);
+         }
+ 
++        if (is_color)
++                out = nir_resize_vector(b, out, intr->def.num_components);
++
+         nir_def_replace(&intr->def, out);
+ 
+         return true;
+@@ -122,7 +170,11 @@ lower_tlb_load(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+ bool
+ v3d_nir_lower_tlb_loads(nir_shader *s, struct v3d_compile *c)
+ {
++        struct lower_tlb_load_state state = { .c = c };
++        nir_shader_intrinsics_pass(s, gather_tlb_load_size,
++                                   nir_metadata_all, &state);
++
+         return nir_shader_intrinsics_pass(s, lower_tlb_load,
+                                           nir_metadata_control_flow,
+-                                          c);
++                                          &state);
+ }
