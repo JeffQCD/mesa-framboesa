@@ -7,8 +7,8 @@ otimizações para a GPU dele, a VideoCore VI (V3D 4.2). Acompanha o Mesa origin
 favorece um programa específico.
 
 > [!IMPORTANT]
-> Em desenvolvimento, sobre uma versão de desenvolvimento do Mesa (27.0-devel). A versão 0.1 é
-> a primeira, parcial. Ela fica em uma pasta própria e nunca substitui o driver do sistema.
+> Em desenvolvimento, sobre uma versão de desenvolvimento do Mesa (27.0-devel). A versão 0.2
+> ainda é parcial. Ela fica em uma pasta própria e nunca substitui o driver do sistema.
 
 ## O que muda
 
@@ -96,8 +96,8 @@ No Raspberry Pi OS de 64 bits, baseado no Debian 13, baixe o pacote da página d
 e abra o programa por ele:
 
 ```bash
-tar -xf mesa-framboesa-0.1-arm64.tar.xz
-./mesa-framboesa-0.1/framboesa ./programa
+tar -xf mesa-framboesa-0.2-arm64.tar.xz
+./mesa-framboesa-0.2/framboesa ./programa
 ```
 
 Só esse programa usa o driver. Para desinstalar, apague a pasta.
@@ -136,13 +136,13 @@ Só o programa aberto deste jeito usa o driver:
 VK_DRIVER_FILES=$(echo ~/framboesa/share/vulkan/icd.d/broadcom_icd.*.json) ./programa
 ```
 
-Para conferir, o `vulkaninfo --summary` (pacote `vulkan-tools`) aberto do mesmo jeito deve mostrar `Framboesa 0.1` em `driverInfo`. Sem a variável, volta
+Para conferir, o `vulkaninfo --summary` (pacote `vulkan-tools`) aberto do mesmo jeito deve mostrar `Framboesa 0.2` em `driverInfo`. Sem a variável, volta
 o driver do sistema. Para desinstalar, apague `~/framboesa`.
 
 ## Como é testado
 
 - Contra o Mesa sem modificações da mesma base, compilado com as mesmas opções.
-- Com os testes de conformidade da Khronos (Vulkan CTS), um em cada dez: 38.787 certos, nenhuma falha. Isto não é uma
+- Com os testes de conformidade da Khronos (Vulkan CTS), um em cada dez: 38.952 certos, nenhuma falha. Isto não é uma
   certificação oficial. A rodada completa fica para a versão 1.0.
 - Alguns patches mexem no compilador de shaders, que o OpenGL também usa. Por isso ele foi conferido, com um teste em cada cinco:
   todos os 22.341 resultados iguais aos do Mesa original.

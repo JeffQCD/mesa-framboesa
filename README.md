@@ -7,8 +7,8 @@ optimisations for its GPU, the VideoCore VI (V3D 4.2). It follows upstream Mesa,
 favours a particular program.
 
 > [!IMPORTANT]
-> In development, on top of a development version of Mesa (27.0-devel). Version 0.1 is
-> the first one, and partial. It lives in a folder of its own and never replaces the system's driver.
+> In development, on top of a development version of Mesa (27.0-devel). Version 0.2 is
+> still partial. It lives in a folder of its own and never replaces the system's driver.
 
 ## What is different
 
@@ -96,8 +96,8 @@ On the 64-bit Raspberry Pi OS based on Debian 13, get the package from the [rele
 start the program through it:
 
 ```bash
-tar -xf mesa-framboesa-0.1-arm64.tar.xz
-./mesa-framboesa-0.1/framboesa ./program
+tar -xf mesa-framboesa-0.2-arm64.tar.xz
+./mesa-framboesa-0.2/framboesa ./program
 ```
 
 Only that program uses the driver. To uninstall, delete the folder.
@@ -136,13 +136,13 @@ Only the program started this way uses it:
 VK_DRIVER_FILES=$(echo ~/framboesa/share/vulkan/icd.d/broadcom_icd.*.json) ./program
 ```
 
-To check, `vulkaninfo --summary` (package `vulkan-tools`) started the same way must show `Framboesa 0.1` in `driverInfo`. Without the variable the
+To check, `vulkaninfo --summary` (package `vulkan-tools`) started the same way must show `Framboesa 0.2` in `driverInfo`. Without the variable the
 system's driver is back. To uninstall, delete `~/framboesa`.
 
 ## How it is tested
 
 - Against unmodified Mesa of the same base, built with the same options.
-- With Khronos' conformance tests (Vulkan CTS), one test in ten: 38,787 passed, none failed. This is not an official
+- With Khronos' conformance tests (Vulkan CTS), one test in ten: 38,952 passed, none failed. This is not an official
   certification. The full run is left for version 1.0.
 - Some patches change the shader compiler, which OpenGL also uses. So it was checked too, with one test in five: all 22,341
   results are the same as upstream Mesa's.
