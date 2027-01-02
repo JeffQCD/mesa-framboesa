@@ -1,0 +1,148 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JeffQCD <143429883+JeffQCD@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 22:51:57 -0300
+Subject: [PATCH] v3dv: load from null buffers without a branch
+
+Null buffers now have the address of the null BO, so instead of jumping over
+the loads with a variable offset it is enough to use an offset of 0 when the
+size of the buffer is 0. With robust buffer access the bounds check already
+does this. Use a select and not a umin with the size, because the latter hides
+the alignment of the offset and the vector loads would be split.
+
+This also lets us flatten the ifs around buffer loads with nullDescriptor.
+
+Stores, atomics, images and buffers with a dynamic index keep the branch.
+
+Generated-by: LLM
+---
+ .../compiler/v3d_nir_lower_null_descriptors.c | 61 +++++++++++++++++++
+ src/broadcom/vulkan/v3dv_pipeline.c           | 11 ++--
+ src/broadcom/vulkan/v3dv_uniforms.c           |  8 +--
+ 3 files changed, 70 insertions(+), 10 deletions(-)
+
+diff --git a/src/broadcom/compiler/v3d_nir_lower_null_descriptors.c b/src/broadcom/compiler/v3d_nir_lower_null_descriptors.c
+index b266d40ca019154410637c9bd74e8c1924325cad..7ea05ebadc6532c713b8e2b9046e4b804f41f11b 100644
+--- a/src/broadcom/compiler/v3d_nir_lower_null_descriptors.c
++++ b/src/broadcom/compiler/v3d_nir_lower_null_descriptors.c
+@@ -99,12 +99,73 @@ get_is_null(nir_builder *b, nir_instr *instr, const struct v3d_compile *c,
+         return NULL;
+ }
+ 
++/* The driver gives null buffers the address of a zeroed BO and a size of 0, so
++ * loads from them don't need a branch: it is enough to keep the offset close
++ * to the start of the BO. Returns false if we can't do this for the load.
++ */
++static bool
++lower_buffer_load(nir_builder *b, nir_intrinsic_instr *intr,
++                  const struct v3d_compile *c)
++{
++        const bool is_ubo = intr->intrinsic == nir_intrinsic_load_ubo;
++
++        if (!nir_src_is_const(intr->src[0]))
++                return false;
++
++        /* Inline uniform buffers can't be null */
++        const uint32_t index = nir_src_as_uint(intr->src[0]);
++        if (is_ubo && index < c->compiler->max_inline_uniform_buffers)
++                return true;
++
++        /* nir_lower_robust_access will rewrite the offset to 0, since any
++         * offset is out of bounds.
++         */
++        if (is_ubo ? c->key->robust_uniform_access :
++                     c->key->robust_storage_access)
++                return true;
++
++        const uint32_t load_size =
++                intr->def.num_components * intr->def.bit_size / 8;
++        if (nir_src_is_const(intr->src[1]) &&
++            nir_src_as_uint(intr->src[1]) <=
++            MAX_NULL_UNIFA_SEQUENCE_SIZE - load_size)
++                return true;
++
++        /* Use a select instead of a umin with the size, which would hide the
++         * alignment of the offset and split the vector loads.
++         */
++        b->cursor = nir_before_instr(&intr->instr);
++        nir_def *size = is_ubo ? nir_get_ubo_size(b, 32, intr->src[0].ssa) :
++                                 nir_get_ssbo_size(b, 32, intr->src[0].ssa);
++        nir_def *offset = nir_bcsel(b, nir_ieq_imm(b, size, 0),
++                                    nir_imm_int(b, 0), intr->src[1].ssa);
++        nir_src_rewrite(&intr->src[1], offset);
++
++        if (nir_intrinsic_has_range(intr)) {
++                nir_intrinsic_set_range_base(intr, 0);
++                nir_intrinsic_set_range(intr, ~0);
++        }
++
++        return true;
++}
++
+ static bool
+ lower_instr(nir_builder *b, nir_instr *instr, void *data)
+ {
+         const struct v3d_compile *c = data;
+         b->cursor = nir_before_instr(instr);
+ 
++        if (instr->type == nir_instr_type_intrinsic) {
++                nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
++
++                if (intr->intrinsic == nir_intrinsic_load_ssbo ||
++                    (intr->intrinsic == nir_intrinsic_load_ubo &&
++                     !v3d_ubo_load_has_driver_bounds_check(c, intr))) {
++                        if (lower_buffer_load(b, intr, c))
++                                return true;
++                }
++        }
++
+         nir_def *def;
+         nir_def *is_null = get_is_null(b, instr, c, &def);
+         if (!is_null)
+diff --git a/src/broadcom/vulkan/v3dv_pipeline.c b/src/broadcom/vulkan/v3dv_pipeline.c
+index c11544ba9ebb4b20535879c0ab776f42ff5a9910..9f799b84d366bc2976562bfb049206d27e00bfc5 100644
+--- a/src/broadcom/vulkan/v3dv_pipeline.c
++++ b/src/broadcom/vulkan/v3dv_pipeline.c
+@@ -2991,7 +2991,8 @@ clear_speculatable(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+  * The lanes that don't meet the condition load from the start of the buffer
+  * instead, so the access is always valid: we don't support partially bound
+  * descriptors, so there is always a buffer, and its alignment ensures that a
+- * vec4 at its start can't go over the end of a page.
++ * vec4 at its start can't go over the end of a page. Null descriptors have the
++ * null BO.
+  */
+ static void
+ flatten_buffer_loads(nir_shader *shader)
+@@ -3079,11 +3080,9 @@ pipeline_lower_nir(struct v3dv_pipeline *pipeline,
+    NIR_PASS(_, p_stage->nir, lower_pipeline_layout_info, pipeline, layout,
+             &needs_default_sampler_state, &unsupported);
+ 
+-   if (!pipeline->device->vk.enabled_features.nullDescriptor) {
+-      NIR_PASS(_, p_stage->nir, nir_opt_copy_prop);
+-      NIR_PASS(_, p_stage->nir, nir_opt_constant_folding);
+-      flatten_buffer_loads(p_stage->nir);
+-   }
++   NIR_PASS(_, p_stage->nir, nir_opt_copy_prop);
++   NIR_PASS(_, p_stage->nir, nir_opt_constant_folding);
++   flatten_buffer_loads(p_stage->nir);
+ 
+    /* If in the end we didn't need to use the default sampler states and the
+     * shader doesn't need any other samplers, get rid of them so we can
+diff --git a/src/broadcom/vulkan/v3dv_uniforms.c b/src/broadcom/vulkan/v3dv_uniforms.c
+index 0b6ddb00c082ab987003b780e27c3d7185993153..bdbe6a01d92dcb44faaacd8ec1dd897523d27e35 100644
+--- a/src/broadcom/vulkan/v3dv_uniforms.c
++++ b/src/broadcom/vulkan/v3dv_uniforms.c
+@@ -326,10 +326,10 @@ write_ubo_ssbo_uniforms(struct v3dv_cmd_buffer *cmd_buffer,
+             bo = reloc.bo;
+             addr = reloc.bo->offset + reloc.offset + offset;
+          } else {
+-            /* This can happen when nullDescriptor is used. UBO loads with a
+-             * constant offset read zeros from the start of the null BO, no
+-             * matter the offset. The compiler will not emit any other access
+-             * to the buffer.
++            /* This can happen when nullDescriptor is used. Loads read zeros
++             * from the null BO: for UBO loads with a constant offset we drop
++             * the offset here, and the compiler keeps the others close to the
++             * start of the BO. It will not emit any other access to it.
+              */
+             if (!descriptor->buffer) {
+                assert(cmd_buffer->device->vk.enabled_features.nullDescriptor);

@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JeffQCD <143429883+JeffQCD@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 22:51:57 -0300
+Subject: [PATCH] broadcom/compiler: don't check for null textures in the
+ shader
+
+With nullDescriptor every texture read also queried the texture size and
+selected between the result and zero. But the texture state that the driver
+programs for a null texture already has all its swizzles set to zero, so the
+TMU returns zero in every channel, also with a border color. Make these
+swizzles explicit and drop the check.
+
+The size queries don't need it either, because the driver writes a size of
+zero for null textures. Only the LOD queries keep the check.
+
+Generated-by: LLM
+---
+ src/broadcom/compiler/v3d_nir_lower_null_descriptors.c | 10 ++++++++++
+ src/broadcom/vulkan/v3dvx_image.c                      |  9 +++++++++
+ 2 files changed, 19 insertions(+)
+
+diff --git a/src/broadcom/compiler/v3d_nir_lower_null_descriptors.c b/src/broadcom/compiler/v3d_nir_lower_null_descriptors.c
+index 45cd6fd2d81c971cdb5e8604297013e921867ed8..67c9a9b7a67780871ff349064749193ab636cd31 100644
+--- a/src/broadcom/compiler/v3d_nir_lower_null_descriptors.c
++++ b/src/broadcom/compiler/v3d_nir_lower_null_descriptors.c
+@@ -34,6 +34,16 @@ get_is_null(nir_builder *b, nir_instr *instr, nir_def **def)
+ 
+         if (instr->type == nir_instr_type_tex) {
+                 nir_tex_instr *tex = nir_instr_as_tex(instr);
++
++                /* The texture state that the driver programs for a null
++                 * texture makes the TMU return zero in all the channels, and
++                 * the queries read the sizes that the driver writes to the
++                 * uniform stream, which are zero too. This leaves the LOD
++                 * queries, where the result doesn't come from a texel.
++                 */
++                if (tex->op != nir_texop_lod)
++                        return NULL;
++
+                 *def = &tex->def;
+                 nir_def *size = nir_build_texture_query(b, tex, nir_texop_txs,
+                                                         1, nir_type_uint32,
+diff --git a/src/broadcom/vulkan/v3dvx_image.c b/src/broadcom/vulkan/v3dvx_image.c
+index 6107670f0a4196463179f6a376acc4ba7141ea0e..4c8695bfdf1942b16553af51a9e95611502f780b 100644
+--- a/src/broadcom/vulkan/v3dvx_image.c
++++ b/src/broadcom/vulkan/v3dvx_image.c
+@@ -248,6 +248,15 @@ v3dX(pack_null_texture_state)(struct v3dv_device *device, void *map)
+       tex.image_depth = 1;
+       tex.array_stride_64_byte_aligned = 1;
+       tex.texture_base_pointer = v3dv_cl_address(NULL, base_offset);
++
++      /* Reads from a null texture return zero in all the channels, also in
++       * alpha and with any border color. The compiler relies on this (see
++       * v3d_nir_lower_null_descriptors).
++       */
++      tex.swizzle_r = v3d_translate_pipe_swizzle(PIPE_SWIZZLE_0);
++      tex.swizzle_g = v3d_translate_pipe_swizzle(PIPE_SWIZZLE_0);
++      tex.swizzle_b = v3d_translate_pipe_swizzle(PIPE_SWIZZLE_0);
++      tex.swizzle_a = v3d_translate_pipe_swizzle(PIPE_SWIZZLE_0);
+ #if V3D_VERSION >= 71
+       /* See comment in XML field definition for rationale of the shifts */
+       tex.texture_base_pointer_cb = base_offset >> 6;

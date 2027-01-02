@@ -12,7 +12,7 @@ favours a particular program.
 
 ## What is different
 
-Forty-six patches on top of upstream Mesa [`156afc3340c`](https://gitlab.freedesktop.org/mesa/mesa/-/commit/156afc3340c).
+Forty-nine patches on top of upstream Mesa [`156afc3340c`](https://gitlab.freedesktop.org/mesa/mesa/-/commit/156afc3340c).
 
 **Faster**
 
@@ -33,6 +33,9 @@ Forty-six patches on top of upstream Mesa [`156afc3340c`](https://gitlab.freedes
 | 38 | [Reading the picture per channel](patches/faster/0038-only-read-the-tlb-components-that-are-used.patch) | A shader that reads what is already drawn always got all four colour channels. It now gets only the ones it uses |
 | 40 | [Commands for the GPU](patches/faster/0040-write-merged-packets-as-words.patch) | The CPU wrote part of the commands of each draw one byte at a time, to memory that is slow for that. It now writes four at once, which leaves more CPU time for the program |
 | 41 | [Memory list of each draw](patches/faster/0041-remember-the-bos-added-recently-to-a-job.patch) | The driver searched its list for the same memory several times per draw. It now remembers what was used recently |
+| 47 | [Empty texture slots](patches/faster/0047-don-t-check-for-null-textures-in-the-shader.patch) | Programs can ask to leave texture slots empty and read zero from them (`nullDescriptor`). The GPU then checked for an empty slot on every texture read, in every shader. An empty slot already gives zero by itself, so that check is gone |
+| 48 | [Empty buffer slots, fixed position](patches/faster/0048-check-for-null-ubos-with-a-constant-offset-on-the-cpu.patch) | The same for the blocks of settings that a program hands to its shaders. When the place being read is always the same, the CPU now checks it once per draw |
+| 49 | [Empty buffer slots, other reads](patches/faster/0049-load-from-null-buffers-without-a-branch.patch) | The same for reads whose position changes from point to point. They now read from a block of zeros if the slot is empty, instead of making the GPU take a detour. Patch 15 now also works in these programs |
 
 **Fixed**
 

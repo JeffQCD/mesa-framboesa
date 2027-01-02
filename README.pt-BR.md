@@ -12,7 +12,7 @@ favorece um programa específico.
 
 ## O que muda
 
-Quarenta e seis patches sobre o Mesa original [`156afc3340c`](https://gitlab.freedesktop.org/mesa/mesa/-/commit/156afc3340c).
+Quarenta e nove patches sobre o Mesa original [`156afc3340c`](https://gitlab.freedesktop.org/mesa/mesa/-/commit/156afc3340c).
 
 **Mais rápido**
 
@@ -33,6 +33,9 @@ Quarenta e seis patches sobre o Mesa original [`156afc3340c`](https://gitlab.fre
 | 38 | [Leitura da imagem por canal](patches/faster/0038-only-read-the-tlb-components-that-are-used.patch) | Um shader que lê o que já está desenhado recebia sempre os quatro canais de cor. Agora recebe só os que usa |
 | 40 | [Comandos para a GPU](patches/faster/0040-write-merged-packets-as-words.patch) | A CPU gravava parte dos comandos de cada desenho um byte por vez, em uma memória que é lenta para isso. Agora grava quatro de uma vez, o que deixa mais tempo de CPU para o programa |
 | 41 | [Lista de memória de cada desenho](patches/faster/0041-remember-the-bos-added-recently-to-a-job.patch) | O driver procurava a mesma memória na lista várias vezes a cada desenho. Agora ele lembra as usadas há pouco |
+| 47 | [Vagas de textura vazias](patches/faster/0047-don-t-check-for-null-textures-in-the-shader.patch) | Programas podem pedir para deixar vagas de textura vazias e ler zero nelas (`nullDescriptor`). A GPU então conferia se a vaga estava vazia em cada leitura de textura, em todos os shaders. Uma vaga vazia já devolve zero sozinha, e essa conferência saiu |
+| 48 | [Vagas de buffer vazias, posição fixa](patches/faster/0048-check-for-null-ubos-with-a-constant-offset-on-the-cpu.patch) | O mesmo para os blocos de ajustes que o programa entrega aos shaders. Quando o lugar lido é sempre o mesmo, a CPU agora confere uma vez por desenho |
+| 49 | [Vagas de buffer vazias, outras leituras](patches/faster/0049-load-from-null-buffers-without-a-branch.patch) | O mesmo para leituras cuja posição muda de ponto para ponto. Se a vaga está vazia, elas agora leem de um bloco de zeros, em vez de obrigar a GPU a fazer um desvio. O patch 15 passa a valer também nesses programas |
 
 **Corrigido**
 
