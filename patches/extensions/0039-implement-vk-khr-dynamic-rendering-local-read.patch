@@ -18,7 +18,7 @@ Generated-by: LLM
  10 files changed, 311 insertions(+), 34 deletions(-)
 
 diff --git a/docs/features.txt b/docs/features.txt
-index aea0d07816b759350817182b6b1fc85fcfce0cf2..7cea736a328f3013d9e2ef04d7af44b4c7a695f7 100644
+index 65e6d0e08a9373d33b93bbe8f7bcbbc883cbf36c..d92fd2b90c049d29ab8aa65672d2a4360e97a2c4 100644
 --- a/docs/features.txt
 +++ b/docs/features.txt
 @@ -523,7 +523,7 @@ Vulkan 1.3 -- all DONE: anv, hk, kk, lvp, nvk, panvk, radv, tu, vn, v3dv
@@ -31,11 +31,11 @@ index aea0d07816b759350817182b6b1fc85fcfce0cf2..7cea736a328f3013d9e2ef04d7af44b4
    VK_KHR_index_type_uint8                               DONE (anv, kk, lvp, nvk, panvk, pvr, radv/gfx8+, tu, v3dv, vn)
    VK_KHR_line_rasterization                             DONE (anv, kk, lvp, nvk, panvk, pvr, radv, tu, v3dv, vn)
 diff --git a/docs/relnotes/new_features.txt b/docs/relnotes/new_features.txt
-index 9b2595c53d542a3e90de2defd4ba8d575759c6fd..1530e5494c472405d766468e20f14b8590539515 100644
+index 343fbe7b7a8b91bc47c917625aeef5fc0abc0bc6..6106964530ca9758f877d1429803708ed68c66b8 100644
 --- a/docs/relnotes/new_features.txt
 +++ b/docs/relnotes/new_features.txt
-@@ -75,3 +75,4 @@ SPV_INTEL_fp_fast_math_mode on rusticl
- Completed OpenCL 2.0 coarse grain buffer SVM support for freedreno
+@@ -77,3 +77,4 @@ VK_EXT_cooperative_matrix_maintenance1 on anv
+ VK_KHR_shader_abort on anv/gfx20+
  VK_KHR_push_descriptor on v3dv
  VK_EXT_device_fault on v3dv
 +VK_KHR_dynamic_rendering_local_read on v3dv
@@ -183,7 +183,7 @@ index ecdaaab8f2e495bf9193ce426854bf78a770b959..e91c243aa62a3bdc49de4cce8473126f
     for (int i = 0; i < info->colorAttachmentCount; i++) {
        struct v3dv_render_pass_attachment *att = &pass->attachments[a];
 diff --git a/src/broadcom/vulkan/v3dv_pipeline.c b/src/broadcom/vulkan/v3dv_pipeline.c
-index ab70d69d6ea1c176690dd16174df28655a24c448..409d879ec26c530e0ca7fd030b957b4bd1515f17 100644
+index a9eed9807c601c8455e176e6c983b87c45a029c1..3cf559fb08ce82fc8c0a3f03c76d000eecc72df0 100644
 --- a/src/broadcom/vulkan/v3dv_pipeline.c
 +++ b/src/broadcom/vulkan/v3dv_pipeline.c
 @@ -297,6 +297,67 @@ lower_intrinsics(nir_shader *s)
@@ -458,7 +458,7 @@ index ab70d69d6ea1c176690dd16174df28655a24c448..409d879ec26c530e0ca7fd030b957b4b
  }
  
  static void
-@@ -1685,7 +1893,9 @@ pipeline_populate_v3d_fs_key(struct v3d_fs_key *key,
+@@ -1688,7 +1896,9 @@ pipeline_populate_v3d_fs_key(struct v3d_fs_key *key,
        key->msaa = ms_info->rasterization_samples > VK_SAMPLE_COUNT_1_BIT;
  
        /* Unlike GL, Vulkan allows alphaToCoverage without MSAA */
@@ -469,7 +469,7 @@ index ab70d69d6ea1c176690dd16174df28655a24c448..409d879ec26c530e0ca7fd030b957b4b
  
        key->sample_alpha_to_one = ms_info->alpha_to_one_enable;
     }
-@@ -3159,6 +3369,17 @@ pipeline_populate_graphics_key(struct v3dv_pipeline *pipeline,
+@@ -3162,6 +3372,17 @@ pipeline_populate_graphics_key(struct v3dv_pipeline *pipeline,
     } else {
        memset(key->tlb_input_attachment_location, UINT8_MAX,
               sizeof(key->tlb_input_attachment_location));
@@ -487,7 +487,7 @@ index ab70d69d6ea1c176690dd16174df28655a24c448..409d879ec26c530e0ca7fd030b957b4b
     }
  
     struct vk_render_pass_state *ri = &pipeline->rendering_info;
-@@ -3170,6 +3391,9 @@ pipeline_populate_graphics_key(struct v3dv_pipeline *pipeline,
+@@ -3173,6 +3394,9 @@ pipeline_populate_graphics_key(struct v3dv_pipeline *pipeline,
           key->cbufs |= 1 << i;
  
        VkFormat fb_format = ri->color_attachment_formats[i];
@@ -497,7 +497,7 @@ index ab70d69d6ea1c176690dd16174df28655a24c448..409d879ec26c530e0ca7fd030b957b4b
        enum pipe_format fb_pipe_format = vk_format_to_pipe_format(fb_format);
  
        /* If logic operations are enabled then we might emit color reads and we
-@@ -3770,14 +3994,29 @@ pipeline_compile_graphics(struct v3dv_pipeline *pipeline,
+@@ -3773,14 +3997,29 @@ pipeline_compile_graphics(struct v3dv_pipeline *pipeline,
     }
  
     V3DV_FROM_HANDLE(v3dv_render_pass, pass, pCreateInfo->renderPass);

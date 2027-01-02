@@ -12,7 +12,7 @@ favorece um programa específico.
 
 ## O que muda
 
-Quarenta e seis patches sobre o Mesa original [`c2d46a57663`](https://gitlab.freedesktop.org/mesa/mesa/-/commit/c2d46a57663).
+Quarenta e seis patches sobre o Mesa original [`156afc3340c`](https://gitlab.freedesktop.org/mesa/mesa/-/commit/156afc3340c).
 
 **Mais rápido**
 

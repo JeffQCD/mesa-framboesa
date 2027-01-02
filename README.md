@@ -12,7 +12,7 @@ favours a particular program.
 
 ## What is different
 
-Forty-six patches on top of upstream Mesa [`c2d46a57663`](https://gitlab.freedesktop.org/mesa/mesa/-/commit/c2d46a57663).
+Forty-six patches on top of upstream Mesa [`156afc3340c`](https://gitlab.freedesktop.org/mesa/mesa/-/commit/156afc3340c).
 
 **Faster**
 

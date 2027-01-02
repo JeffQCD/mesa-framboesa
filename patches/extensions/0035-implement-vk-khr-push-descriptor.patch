@@ -24,7 +24,7 @@ Generated-by: LLM
  8 files changed, 331 insertions(+), 2 deletions(-)
 
 diff --git a/docs/features.txt b/docs/features.txt
-index b4793f8df927a01ceef918e0e08e4628929a82b5..602da9df05da4c20431542551331c060624b5437 100644
+index 5239afca9cc9c76f2ff975758876608f54ff56b7..8f5750bd33cf3fa95608114aa0166779757ae1b8 100644
 --- a/docs/features.txt
 +++ b/docs/features.txt
 @@ -531,7 +531,7 @@ Vulkan 1.4 -- all DONE: anv, hk, lvp, nvk, panvk/v10+, radv/gfx8+, tu/a7xx+, vn
@@ -37,13 +37,13 @@ index b4793f8df927a01ceef918e0e08e4628929a82b5..602da9df05da4c20431542551331c060
    VK_KHR_shader_float_controls2                         DONE (anv, kk, lvp, nvk, panvk, pvr, radv, tu, vn)
    VK_KHR_shader_subgroup_rotate                         DONE (anv, kk, lvp, nvk, panvk, pvr, radv, tu, v3dv/vc7+, vn)
 diff --git a/docs/relnotes/new_features.txt b/docs/relnotes/new_features.txt
-index b59e14772000a728a45a1d49c244473dc45f6161..212ed628bb0193166d1d70f9f2b05cbd429147b2 100644
+index 23ede88d8cf5d73525cb6fe5ceb1fa46b5e2cad8..d4e8d4bf9572e06c061ca5621d3a01dc858b9998 100644
 --- a/docs/relnotes/new_features.txt
 +++ b/docs/relnotes/new_features.txt
-@@ -73,3 +73,4 @@ VK_EXT_depth_clamp_control on pvr
- SPV_KHR_float_controls2 on rusticl
- SPV_INTEL_fp_fast_math_mode on rusticl
+@@ -75,3 +75,4 @@ SPV_INTEL_fp_fast_math_mode on rusticl
  Completed OpenCL 2.0 coarse grain buffer SVM support for freedreno
+ VK_EXT_cooperative_matrix_maintenance1 on anv
+ VK_KHR_shader_abort on anv/gfx20+
 +VK_KHR_push_descriptor on v3dv
 diff --git a/src/broadcom/vulkan/v3dv_cmd_buffer.c b/src/broadcom/vulkan/v3dv_cmd_buffer.c
 index 97e94b7a1dcfac3bc5ccc491cf35828107f3c669..e2bebc7b065a2e172c4133a1a9912af36fdce425 100644

@@ -12,7 +12,7 @@ Generated-by: LLM
  4 files changed, 67 insertions(+), 2 deletions(-)
 
 diff --git a/docs/features.txt b/docs/features.txt
-index 602da9df05da4c20431542551331c060624b5437..aea0d07816b759350817182b6b1fc85fcfce0cf2 100644
+index 8f5750bd33cf3fa95608114aa0166779757ae1b8..65e6d0e08a9373d33b93bbe8f7bcbbc883cbf36c 100644
 --- a/docs/features.txt
 +++ b/docs/features.txt
 @@ -636,7 +636,7 @@ Khronos extensions that are not part of any Vulkan version:
@@ -25,12 +25,12 @@ index 602da9df05da4c20431542551331c060624b5437..aea0d07816b759350817182b6b1fc85f
    VK_EXT_device_memory_report                           DONE (anv, panvk, pvr, radv, tu, v3dv, vn)
    VK_EXT_direct_mode_display                            DONE (anv, hasvk, hk, kk, lvp, nvk, panvk, pvr, radv, tu, v3dv, vn)
 diff --git a/docs/relnotes/new_features.txt b/docs/relnotes/new_features.txt
-index 212ed628bb0193166d1d70f9f2b05cbd429147b2..9b2595c53d542a3e90de2defd4ba8d575759c6fd 100644
+index d4e8d4bf9572e06c061ca5621d3a01dc858b9998..343fbe7b7a8b91bc47c917625aeef5fc0abc0bc6 100644
 --- a/docs/relnotes/new_features.txt
 +++ b/docs/relnotes/new_features.txt
-@@ -74,3 +74,4 @@ SPV_KHR_float_controls2 on rusticl
- SPV_INTEL_fp_fast_math_mode on rusticl
- Completed OpenCL 2.0 coarse grain buffer SVM support for freedreno
+@@ -76,3 +76,4 @@ Completed OpenCL 2.0 coarse grain buffer SVM support for freedreno
+ VK_EXT_cooperative_matrix_maintenance1 on anv
+ VK_KHR_shader_abort on anv/gfx20+
  VK_KHR_push_descriptor on v3dv
 +VK_EXT_device_fault on v3dv
 diff --git a/src/broadcom/vulkan/v3dv_device.c b/src/broadcom/vulkan/v3dv_device.c
